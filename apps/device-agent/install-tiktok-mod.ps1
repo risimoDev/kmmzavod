@@ -5,6 +5,8 @@
     Проверяет APK в apps/device-agent/apks до установки. Продолжает установку
     на остальных платах после успешной первой. Пустой -PluginApkName
     позволяет установить только основной APK.
+.EXAMPLE
+    .\install-tiktok-mod.ps1 -PluginOnly -ExpectedDeviceCount 20
 #>
 
 [CmdletBinding()]
@@ -12,7 +14,10 @@ param(
     [string]$ApkFolder,
     [string]$ModApkName = 'TikTok_MC_1.0.3-Beta(47.5.3)_Fix.apk',
     [AllowEmptyString()]
-    [string]$PluginApkName = '2.46a1_plugin.apk',
+    [string]$PluginApkName = '2.48_plugin.apk',
+    [switch]$PluginOnly,
+    [ValidateRange(1, 2147483647)]
+    [int]$ExpectedDeviceCount,
     [string]$ExpectedModSha256 = '',
     [switch]$WipeData,
     [switch]$UninstallFirst
@@ -22,7 +27,13 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 if (-not $ApkFolder) { $ApkFolder = Join-Path $PSScriptRoot 'apks' }
-$apkFiles = @(Join-Path $ApkFolder $ModApkName)
+if ($PluginOnly -and (-not $PluginApkName -or $UninstallFirst -or $WipeData -or $ExpectedModSha256)) {
+    throw 'Для -PluginOnly нужен APK плагина. Параметры удаления, очистки и SHA-256 основного TikTok здесь неприменимы.'
+}
+$apkFiles = @()
+if (-not $PluginOnly) {
+    $apkFiles += (Join-Path $ApkFolder $ModApkName)
+}
 if ($PluginApkName) {
     $apkFiles += (Join-Path $ApkFolder $PluginApkName)
 }
@@ -65,14 +76,24 @@ $onlineDevices = @(
         if ($line -match '^(\S+)\s+device(?:\s|$)') { $matches[1] }
     }
 )
+foreach ($line in $devices.Output -split '\r?\n') {
+    if ($line -match '^(\S+)\s+(offline|unauthorized|recovery|sideload)(?:\s|$)') {
+        Write-Warning "[$($Matches[1])] ADB: $($Matches[2]). Плата недоступна для обновления."
+    }
+}
 if ($onlineDevices.Count -eq 0) {
     Write-Host "[ОШИБКА] Нет подключённых плат в состоянии 'device'." -ForegroundColor Red
+    exit 1
+}
+if ($ExpectedDeviceCount -and $onlineDevices.Count -ne $ExpectedDeviceCount) {
+    Write-Host "[ОШИБКА] Доступно $($onlineDevices.Count) из $ExpectedDeviceCount ожидаемых плат. Установка отменена." -ForegroundColor Red
     exit 1
 }
 
 $package = 'com.zhiliaoapp.musically'
 function Install-ForDevice([string]$Serial) {
-    Write-Host "[$Serial] Установка TikTok..." -ForegroundColor Cyan
+    $label = if ($PluginOnly) { 'Обновление плагина TikTok' } else { 'Установка TikTok' }
+    Write-Host "[$Serial] $label..." -ForegroundColor Cyan
     if ($UninstallFirst) {
         $installed = Invoke-Adb -s $Serial shell pm list packages $package
         if ($installed.ExitCode -ne 0) {
@@ -88,18 +109,26 @@ function Install-ForDevice([string]$Serial) {
         }
     }
 
+    $installFlags = @('-r')
+    if (-not $PluginOnly) { $installFlags += @('-d', '-g') }
     foreach ($apkPath in $apkFiles) {
         $name = Split-Path -Leaf $apkPath
-        $install = Invoke-Adb -s $Serial install -r -d -g $apkPath
+        $install = Invoke-Adb -s $Serial install @installFlags $apkPath
         if ($install.ExitCode -ne 0 -or $install.Output -notmatch '(?m)^\s*Success\s*$') {
             Write-Host "[ОШИБКА] $($Serial): $name. $($install.Output)" -ForegroundColor Red
-            if ($install.Output -match 'INSTALL_FAILED_UPDATE_INCOMPATIBLE' -and $apkPath -eq $apkFiles[0] -and -not $UninstallFirst) {
-                Write-Host 'Подписи TikTok различаются. -UninstallFirst удалит старый TikTok вместе с данными и сессиями.' -ForegroundColor Yellow
+            if ($install.Output -match 'INSTALL_FAILED_UPDATE_INCOMPATIBLE') {
+                if ($PluginOnly) {
+                    Write-Host 'Подпись APK отличается от установленного пакета. Данные плагина сохранены.' -ForegroundColor Yellow
+                } elseif ($apkPath -eq $apkFiles[0] -and -not $UninstallFirst) {
+                    Write-Host 'Подписи TikTok различаются. -UninstallFirst удалит старый TikTok вместе с данными и сессиями.' -ForegroundColor Yellow
+                }
             }
             return $false
         }
         Write-Host "[OK] $($Serial): $name установлен." -ForegroundColor Green
     }
+
+    if ($PluginOnly) { return $true }
 
     if ($WipeData) {
         $cleared = Invoke-Adb -s $Serial shell pm clear $package
