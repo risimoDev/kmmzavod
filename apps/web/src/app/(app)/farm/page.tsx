@@ -14,8 +14,10 @@ import {
   EmptyState,
 } from "@/components/ui/primitives";
 import { relativeTime, cn, accountUrl } from "@/lib/utils";
+import { parsePhoneAccountExport, parseTikTokPhoneExport } from "@/lib/farm-account-import";
 import {
   accountFarmApi,
+  socialAccountsApi,
   getAccessToken,
   type AccountGroup,
   type Proxy,
@@ -695,6 +697,13 @@ function getImportFormats(
     }];
   }
   if (method === "device") {
+    const accountExport: ImportFormat = {
+      id: "phone_account_export",
+      label: "login:password:2fa_token|device_data|cookies",
+      template: "login:password:2fa_token|device_data|cookies",
+      placeholder: "username:password:BASE32_KEY|device_data|cookies",
+      parse: parsePhoneAccountExport,
+    };
     const instagramExport: ImportFormat = {
       id: "instagram_device_export",
       label: "Instagram · login;password;2fa;cookie",
@@ -711,22 +720,12 @@ function getImportFormats(
     const tiktokExport = (microsoft: boolean): ImportFormat => ({
       id: microsoft ? "tiktok_device_export_microsoft" : "tiktok_device_export",
       label: microsoft ? "TikTok · экспорт с токеном почты Microsoft" : "TikTok · экспорт с паролем почты или ручным кодом",
-      template: "username|tiktok_password|email|email_password|refresh_token|client_id|cookie",
-      placeholder: "username|password|box@outlook.com||refresh_token|client_id|sessionid=...",
-      parse: (line) => {
-        const [accountName, password, email, emailPassword, token, clientId, cookie] = line.split("|", 7);
-        if (cookie === undefined || !accountName?.trim() || !password) return null;
-        if (microsoft && (!email?.trim() || !token?.trim() ||
-          !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(clientId))) return null;
-        return {
-          accountName: accountName.trim(), username: accountName.trim(), password, email: email?.trim() || undefined,
-          emailPassword: microsoft ? undefined : emailPassword || undefined,
-          emailOAuthRefreshToken: microsoft ? token.trim() : undefined,
-          emailOAuthClientId: microsoft ? clientId : undefined,
-        };
-      },
+      template: "username|tiktok_password|email|email_password|refresh_token|client_id|[additional_email|]cookie",
+      placeholder: "username|password|box@outlook.com||refresh_token|client_id|second@example.com|cookies",
+      parse: (line) => parseTikTokPhoneExport(line, microsoft),
     });
     return [
+      ...(platform === "instagram" ? [accountExport] : []),
       ...(platform === "instagram" ? [instagramExport] : platform === "tiktok" ? [tiktokExport(false), tiktokExport(true)] : []),
       {
         id: "login_pass_mail_phone",
@@ -912,6 +911,7 @@ function AccountsTab() {
   const [showCreate, setShowCreate] = useState(false);
   const [editingAccount, setEditingAccount] = useState<FarmSocialAccount | null>(null);
   const [loggingInId, setLoggingInId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [actionToast, setActionToast] = useState<{ id: string; ok: boolean; message: string } | null>(null);
   const [importing, setImporting] = useState(false);
   const [raw, setRaw] = useState("");
@@ -947,6 +947,23 @@ function AccountsTab() {
   }, []);
 
   useEffect(() => { load(); }, [load]);
+
+  const handleDeleteAccount = async (account: FarmSocialAccount) => {
+    if (!window.confirm(`Удалить @${account.accountName} из фермы? История публикаций сохранится.`)) return;
+    setDeletingId(account.id);
+    try {
+      await socialAccountsApi.delete(account.id);
+      setData((previous) => previous && ({
+        accounts: previous.accounts.filter((item) => item.id !== account.id),
+        total: Math.max(0, previous.total - 1),
+      }));
+      void load();
+    } catch (err) {
+      setActionToast({ id: account.id, ok: false, message: err instanceof Error ? err.message : "Не удалось удалить аккаунт" });
+    } finally {
+      setDeletingId(null);
+    }
+  };
 
   const handleQuickDeviceLogin = async (account: FarmSocialAccount) => {
     setLoggingInId(account.id);
@@ -1103,6 +1120,11 @@ function AccountsTab() {
                   >
                     {a.authMethod === "device" ? "Управление / Почта" : "Параметры"}
                   </Button>
+                  <Button variant="ghost" size="xs" className="text-danger"
+                    loading={deletingId === a.id} disabled={deletingId !== null || loggingInId === a.id}
+                    onClick={() => handleDeleteAccount(a)}>
+                    Удалить
+                  </Button>
                   <HealthBadge score={a.healthScore} />
                 </div>
               </CardContent>
@@ -1180,6 +1202,12 @@ function AccountsTab() {
 
           <p className="text-xs text-text-tertiary">
             По одной строке: <code>{activeFormat?.template}</code>. Всё шифруется at rest.
+            {activeFormat?.id === "phone_account_export" && (
+              <span className="block mt-1">Для входа на плате используются логин, пароль и ключ Base32. Поля device_data и cookies пропускаются.</span>
+            )}
+            {activeFormat?.id === "tiktok_device_export_microsoft" && (
+              <span className="block mt-1">Для получения кода используется первый email и пара Microsoft OAuth2. Дополнительный email, пароль почты и cookies пропускаются.</span>
+            )}
             {authMethod === "private" && <> Назначьте аккаунтам прокси (через группу).</>}
             {authMethod === "private" && platform === "tiktok" && activeFormat && !TIKTOK_POST_READY.has(activeFormat.id) && (
               <span className="block text-warning mt-1">

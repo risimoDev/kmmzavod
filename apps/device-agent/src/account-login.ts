@@ -64,6 +64,19 @@ function codeField(screen: UiScreen): UiEl | undefined {
     (fields.length === 1 && CODE_SCREEN.test(labels(screen)) ? fields[0] : undefined);
 }
 
+export function tiktokChallengeMatchesMailbox(text: string, email: string): boolean {
+  const challenge = text.split('\n').filter((line) => !/contact support|support email|служба поддержки|поддержк[ау]/i.test(line)).join('\n');
+  const addresses = [...challenge.matchAll(/([a-z\d._%+*•…-]+)@([a-z\d-]+(?:\.[a-z\d-]+)+)\b/gi)];
+  if (!addresses.length) return true;
+  const [local, domain] = email.toLowerCase().split('@');
+  return addresses.some(([, hint, host]) => {
+    if (host.toLowerCase() !== domain) return false;
+    const parts = hint.toLowerCase().split(/[*•…]+|\.{3,}/);
+    if (parts.length === 1) return local === parts[0];
+    return local.startsWith(parts[0]) && local.endsWith(parts[parts.length - 1]);
+  });
+}
+
 async function screenFor(adb: AdbClient, deviceId: string, pkg: string): Promise<UiScreen | null> {
   const screen = await dumpScreen(adb, deviceId, 1);
   return screen?.pkg === pkg ? screen : null;
@@ -200,22 +213,30 @@ export async function runDeviceAccountLogin(
       const field = codeField(screen);
       if (field) {
         let code: string;
-        const totp = platform === 'instagram' && AUTHENTICATOR.test(text);
+        let codeMailbox: string | undefined;
+        const emailRequested = EMAIL_CHALLENGE.test(text);
+        const totp = platform === 'instagram' && AUTHENTICATOR.test(text) && !emailRequested;
         if (totp && req.twoFactorSeed) {
           if (30_000 - Date.now() % 30_000 < 6_000) await sleep(30_000 - Date.now() % 30_000 + 200);
           code = authenticatorCode(req.twoFactorSeed);
-        } else if (EMAIL_CHALLENGE.test(text) && submittedAfter) {
+        } else if (emailRequested && submittedAfter) {
           const email = mailboxConfig(req);
           if (!email) return fail('Введите код из письма на плате. Для Outlook подключите IMAP через Microsoft OAuth2.');
+          if (platform === 'tiktok' && !tiktokChallengeMatchesMailbox(text, email.email)) {
+            return fail('TikTok отправляет код на другую почту. Введите код вручную.');
+          }
           const result = await pollVerificationCode(email, { platform, maxWaitSec: 75, receivedAfter: submittedAfter });
           if (!result.ok || !result.code) return fail(result.error || 'Код не получен. Введите его на плате.');
           code = result.code;
+          codeMailbox = email.email;
         } else {
           return fail('Приложение запросило подтверждение. Введите код на плате.');
         }
         const current = await read();
-        const currentField = current && codeField(current);
-        if (!currentField) return fail('Экран ввода кода изменился');
+        if (!current) return fail('Экран ввода кода изменился');
+        const currentField = codeField(current);
+        if (!currentField || (platform === 'tiktok' && codeMailbox &&
+          !tiktokChallengeMatchesMailbox(labels(current), codeMailbox))) return fail('Экран ввода кода изменился');
         await submitCode(adb, deviceId, pkg, currentField, code);
         break;
       }

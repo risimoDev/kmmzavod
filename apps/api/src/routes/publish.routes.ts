@@ -8,6 +8,7 @@ import { encrypt } from '../lib/crypto';
 import { createOAuthState, verifyOAuthState } from '../lib/oauth-state';
 import { publishQueue } from '../lib/queues';
 import { computeReadiness } from '../lib/publish-readiness';
+import { archiveSocialAccount, AccountArchiveConflict } from '../lib/archive-social-account';
 import { logger } from '../logger';
 import { maskProxyUrl } from './account-farm.routes';
 import { config } from '../config';
@@ -39,6 +40,7 @@ const PublishVideoBody = z.object({
   hashtags: z.array(z.string().max(100)).max(30).default([]),
   scheduledAt: z.string().datetime().optional(),
 });
+
 
 const ListPublishJobsQuery = z.object({
   status: z.enum(['pending', 'scheduled', 'uploading', 'published', 'failed']).optional(),
@@ -285,7 +287,7 @@ async function protectedPublishRoutes(app: FastifyInstance) {
   app.get('/social-accounts', async (req) => {
     const { tenantId } = req.user;
     const rows = await db.socialAccount.findMany({
-      where: { tenantId },
+      where: { tenantId, deletedAt: null },
       orderBy: { createdAt: 'desc' },
       select: {
         id: true, platform: true, accountName: true, isActive: true, expiresAt: true,
@@ -313,11 +315,17 @@ async function protectedPublishRoutes(app: FastifyInstance) {
 
   app.delete<{ Params: { id: string } }>('/social-accounts/:id', async (req, reply) => {
     const { tenantId } = req.user;
-    const { id } = req.params;
-    const account = await db.socialAccount.findFirst({ where: { id, tenantId } });
-    if (!account) return reply.code(404).send({ error: 'NotFound', message: 'Social account not found' });
-    await db.socialAccount.update({ where: { id }, data: { isActive: false } });
-    return { success: true };
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    try {
+      const found = await archiveSocialAccount(db, tenantId, id, encrypt('deleted'));
+      if (!found) return reply.code(404).send({ error: 'NotFound', message: 'Аккаунт не найден' });
+      return { success: true };
+    } catch (err) {
+      if (err instanceof AccountArchiveConflict) {
+        return reply.code(409).send({ error: 'Conflict', message: err.message });
+      }
+      throw err;
+    }
   });
 
   app.post<{ Params: { videoId: string } }>('/videos/:videoId/publish', async (req, reply) => {

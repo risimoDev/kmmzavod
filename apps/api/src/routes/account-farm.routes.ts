@@ -1001,7 +1001,7 @@ export async function accountFarmRoutes(app: FastifyInstance) {
     }
 
     const account = await db.socialAccount.findFirst({
-      where: { id, tenantId },
+      where: { id, tenantId, deletedAt: null },
       select: { id: true, platform: true },
     });
     if (!account) return reply.status(404).send({ error: 'Account not found' });
@@ -1057,7 +1057,8 @@ export async function accountFarmRoutes(app: FastifyInstance) {
       data.sessionData = null;
     }
 
-    await db.socialAccount.update({ where: { id }, data });
+    const updated = await db.socialAccount.updateMany({ where: { id, tenantId, deletedAt: null }, data });
+    if (!updated.count) return reply.status(404).send({ error: 'Account not found' });
     logger.info({ accountId: id, authMethod: body.authMethod }, 'Account credentials updated');
     return reply.send({ updated: true, authMethod: body.authMethod, ...(credNote ? { note: credNote } : {}) });
   });
@@ -1069,7 +1070,7 @@ export async function accountFarmRoutes(app: FastifyInstance) {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
 
     const account = await db.socialAccount.findFirst({
-      where: { id, tenantId },
+      where: { id, tenantId, deletedAt: null },
       include: { proxy: true },
     });
     if (!account) return reply.status(404).send({ error: 'Account not found' });
@@ -1117,8 +1118,8 @@ export async function accountFarmRoutes(app: FastifyInstance) {
         lastLoginError: loginRes.ok ? undefined : (loginRes.error || loginRes.detail),
       };
 
-      await db.socialAccount.update({
-        where: { id },
+      const updated = await db.socialAccount.updateMany({
+        where: { id, tenantId, deletedAt: null },
         data: {
           sessionData: encrypt(JSON.stringify(updatedCreds)),
           lastError: loginRes.ok ? null : account.lastError?.startsWith('Требуется вход на плате')
@@ -1126,6 +1127,7 @@ export async function accountFarmRoutes(app: FastifyInstance) {
           healthScore: loginRes.ok ? Math.max(account.healthScore, 70) : account.healthScore,
         },
       });
+      if (!updated.count) return reply.status(404).send({ error: 'Account not found' });
 
       return reply.send(loginRes);
     } catch (err: unknown) {
@@ -1144,7 +1146,7 @@ export async function accountFarmRoutes(app: FastifyInstance) {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
 
     const account = await db.socialAccount.findFirst({
-      where: { id, tenantId },
+      where: { id, tenantId, deletedAt: null },
     });
     if (!account) return reply.status(404).send({ error: 'Account not found' });
 
@@ -1186,7 +1188,7 @@ export async function accountFarmRoutes(app: FastifyInstance) {
     const { code } = z.object({ code: z.string().min(4).max(10) }).parse(request.body);
 
     const account = await db.socialAccount.findFirst({
-      where: { id, tenantId },
+      where: { id, tenantId, deletedAt: null },
     });
     if (!account) return reply.status(404).send({ error: 'Account not found' });
 
@@ -1217,14 +1219,15 @@ export async function accountFarmRoutes(app: FastifyInstance) {
           loginStatus: 'logged_in',
           lastLoginError: undefined,
         };
-        await db.socialAccount.update({
-          where: { id },
+        const updated = await db.socialAccount.updateMany({
+          where: { id, tenantId, deletedAt: null },
           data: {
             sessionData: encrypt(JSON.stringify(updatedCreds)),
             lastError: null,
             healthScore: Math.max(account.healthScore, 70),
           },
         });
+        if (!updated.count) return reply.status(404).send({ error: 'Account not found' });
       }
 
       return reply.send(res);
@@ -1277,6 +1280,7 @@ export async function accountFarmRoutes(app: FastifyInstance) {
 
     const where = {
       tenantId,
+      deletedAt: null,
       ...(platform ? { platform } : {}),
       ...(accountGroupId ? { accountGroupId } : {}),
       ...(isActive !== undefined ? { isActive: isActive === 'true' } : {}),
@@ -1359,7 +1363,7 @@ export async function accountFarmRoutes(app: FastifyInstance) {
     // 2. Accounts breakdown by readiness (the same logic the workers apply).
     // Only the fields the checklist needs — never load tokens / sessionData blobs here.
     const rows = await db.socialAccount.findMany({
-      where: { tenantId },
+      where: { tenantId, deletedAt: null },
       select: {
         id: true, isActive: true, authMethod: true, healthScore: true, warmupStatus: true,
         shadowBanDetected: true, proxyUrl: true, expiresAt: true, deviceId: true, lastError: true,
@@ -1466,10 +1470,10 @@ export async function accountFarmRoutes(app: FastifyInstance) {
       activeProxies,
       failedProxies,
     ] = await Promise.all([
-      db.socialAccount.count({ where: { tenantId } }),
+      db.socialAccount.count({ where: { tenantId, deletedAt: null } }),
       db.socialAccount.count({ where: { tenantId, isActive: true } }),
-      db.socialAccount.count({ where: { tenantId, shadowBanDetected: true } }),
-      db.socialAccount.count({ where: { tenantId, healthScore: { lt: 30 } } }),
+      db.socialAccount.count({ where: { tenantId, deletedAt: null, shadowBanDetected: true } }),
+      db.socialAccount.count({ where: { tenantId, deletedAt: null, healthScore: { lt: 30 } } }),
       db.proxy.count({ where: { tenantId } }),
       db.proxy.count({ where: { tenantId, isActive: true } }),
       db.proxy.count({ where: { tenantId, isActive: false } }),
@@ -1478,14 +1482,14 @@ export async function accountFarmRoutes(app: FastifyInstance) {
     // Health score buckets
     const healthBuckets = await db.socialAccount.groupBy({
       by: ['platform'],
-      where: { tenantId },
+      where: { tenantId, deletedAt: null },
       _avg: { healthScore: true },
       _count: { id: true },
     });
 
     // Daily post count today (approximate — resets via cron)
     const postsToday = await db.socialAccount.aggregate({
-      where: { tenantId },
+      where: { tenantId, deletedAt: null },
       _sum: { dailyPostCount: true },
     });
 
@@ -2046,7 +2050,7 @@ export async function accountFarmRoutes(app: FastifyInstance) {
     const { socialAccountId } = AssignDeviceBody.parse(request.body);
 
     const account = await db.socialAccount.findFirst({
-      where: { id: socialAccountId, tenantId },
+      where: { id: socialAccountId, tenantId, deletedAt: null },
     });
     if (!account) return reply.status(404).send({ error: 'Social account not found' });
 
@@ -2070,10 +2074,11 @@ export async function accountFarmRoutes(app: FastifyInstance) {
       data: { deviceId: null },
     });
 
-    await db.socialAccount.update({
-      where: { id: socialAccountId },
+    const updated = await db.socialAccount.updateMany({
+      where: { id: socialAccountId, tenantId, deletedAt: null },
       data: { deviceId, authMethod: 'device' },
     });
+    if (!updated.count) return reply.status(404).send({ error: 'Social account not found' });
 
     // The account now posts from this phone — link it to the phone's proxy (best-effort).
     let proxyLinked = false;
