@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import pino from 'pino';
-import { confirmedLoggedOut, findTikTokResetSettings, mailboxConfig, runDeviceAccountLogin } from '../src/account-login';
+import { confirmedLoggedOut, findTikTokResetSettings, mailboxConfig, runDeviceAccountLogin, tiktokChallengeMatchesMailbox } from '../src/account-login';
 import { authenticatorCode } from '../src/totp';
 import type { AdbClient } from '../src/adb-client';
 import type { PackageResolver } from '../src/package-resolver';
@@ -48,47 +48,83 @@ test('Outlook only uses explicitly supplied Microsoft mailbox OAuth credentials'
   assert.equal(mailboxConfig({ ...req, email: 'owner@mail.ru' })?.password, 'password');
 });
 
-test('Instagram enters credentials and TOTP before confirming the matching own profile', async (t) => {
-  const now = 59_000;
-  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 40_000 });
-  const pkg = 'com.instagram.android';
-  const node = (text: string, position: number, cls = 'Button') =>
-    `<node package="${pkg}" text="${text}" class="android.widget.${cls}" clickable="true" enabled="true" bounds="[0,${position}][100,${position + 20}]" />`;
-  const xml = (children: string) =>
-    `<?xml version="1.0"?><hierarchy><node package="${pkg}" bounds="[0,0][1080,2400]">${children}</node></hierarchy>`;
-  const screens = [
-    xml(node('Username', 90, 'EditText') + node('Password', 130, 'EditText') + node('Log in', 170)),
-    xml(node('Enter security code from your authentication app', 90, 'TextView') + node('Security code', 130, 'EditText') + node('Confirm', 210)),
-    xml(node('owner', 90, 'TextView') + node('Edit profile', 150)),
-  ];
-  let state = 0;
-  const typed: string[] = [];
-  const adb = {
-    wakeUp: async () => {},
-    shell: async () => '',
-    openApp: async () => {},
-    getScreenSize: async () => ({ width: 1080, height: 2400 }),
-    fastShell: async (_id: string, command: string) => command.includes('uiautomator dump') ? screens[state] : '',
-    tap: async (_id: string, _x: number, y: number) => {
-      if ((state === 0 && y === 180) || (state === 1 && y === 220)) state++;
-    },
-    inputText: async (_id: string, text: string, sensitive: boolean) => {
-      assert.equal(sensitive, true);
-      typed.push(text);
-    },
-  } as unknown as AdbClient;
-  const resolver = { resolve: async () => ({ installed: true, packageName: pkg }) } as unknown as PackageResolver;
-  const login = runDeviceAccountLogin({
-    deviceId: 'board', platform: 'instagram', username: 'owner', password: 'test-password',
-    twoFactorSeed: 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ',
-  }, adb, resolver, pino({ level: 'silent' }));
-  let finished = false;
-  void login.then(() => { finished = true; });
-  for (let i = 0; i < 20 && !finished; i++) {
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    t.mock.timers.runAll();
-  }
-  assert.equal(finished, true);
-  assert.equal((await login).ok, true);
-  assert.deepEqual(typed, ['owner', 'test-password', authenticatorCode('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ', now)]);
+test('TikTok checks a visible or partially masked destination before polling the mailbox', () => {
+  const primary = 'owner@outlook.com';
+  assert.equal(tiktokChallengeMatchesMailbox('Code sent to OWNER@outlook.com', primary), true);
+  assert.equal(tiktokChallengeMatchesMailbox('Check your email\now***r@outlook.com', primary), true);
+  assert.equal(tiktokChallengeMatchesMailbox('Code sent to someone@outlook.com', primary), false);
+  assert.equal(tiktokChallengeMatchesMailbox('Code sent to ow•••r@elsewhere.example', primary), false);
+  assert.equal(tiktokChallengeMatchesMailbox('Check your email', primary), true);
+  assert.equal(tiktokChallengeMatchesMailbox('Check your email\nContact support at help@example.com', primary), true);
 });
+
+for (const scenario of ['instagram', 'tiktok', 'tiktok-other-mailbox'] as const) {
+  test(`${scenario} uses only the configured verification method`, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 40_000 });
+    const isTikTok = scenario !== 'instagram';
+    const platform = isTikTok ? 'tiktok' : 'instagram';
+    const otherMailbox = scenario === 'tiktok-other-mailbox';
+    const pkg = isTikTok ? 'com.zhiliaoapp.musically' : 'com.instagram.android';
+    const seed = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+    const mail = require('../src/imap-client') as typeof import('../src/imap-client');
+    const poll = t.mock.method(mail, 'pollVerificationCode', async (cfg: import('../src/imap-client').ImapConfig, opts?: { receivedAfter?: Date }) => {
+      assert.equal(cfg.email, 'owner@outlook.com');
+      assert.equal(cfg.host, 'outlook.office365.com');
+      assert.equal(cfg.oauthRefreshToken, 'test-mailbox-token');
+      assert.ok((opts?.receivedAfter?.getTime() ?? 0) >= 40_000);
+      return { ok: true, code: '654321' };
+    });
+
+    const node = (text: string, position: number, cls = 'Button') =>
+      `<node package="${pkg}" text="${text}" class="android.widget.${cls}" clickable="true" enabled="true" bounds="[0,${position}][100,${position + 20}]" />`;
+    const xml = (children: string) =>
+      `<?xml version="1.0"?><hierarchy><node package="${pkg}" bounds="[0,0][1080,2400]">${children}</node></hierarchy>`;
+    const challenge = isTikTok
+      ? `Code was sent to ${otherMailbox ? 'ow***r@elsewhere.example' : 'ow***r@outlook.com'}`
+      : 'Enter security code from your authentication app';
+    const screens = [
+      xml(node('Username', 90, 'EditText') + node('Password', 130, 'EditText') + node('Log in', 170)),
+      xml(node(challenge, 90, 'TextView') + node('Security code', 130, 'EditText') + node('Confirm', 210)),
+      xml(node(isTikTok ? '@owner' : 'owner', 90, 'TextView') + node('Edit profile', 150)),
+    ];
+    let state = 0;
+    const typed: string[] = [];
+    const adb = {
+      wakeUp: async () => {},
+      shell: async () => '',
+      openApp: async () => {},
+      getScreenSize: async () => ({ width: 1080, height: 2400 }),
+      fastShell: async (_id: string, command: string) => command.includes('uiautomator dump') ? screens[state] : '',
+      tap: async (_id: string, _x: number, y: number) => {
+        if ((state === 0 && y === 180) || (state === 1 && y === 220)) state++;
+      },
+      inputText: async (_id: string, text: string, sensitive: boolean) => {
+        assert.equal(sensitive, true);
+        typed.push(text);
+      },
+    } as unknown as AdbClient;
+    const resolver = { resolve: async () => ({ installed: true, packageName: pkg }) } as unknown as PackageResolver;
+    const secondFactor = isTikTok
+      ? { email: 'owner@outlook.com', emailOAuthRefreshToken: 'test-mailbox-token', emailOAuthClientId: 'test-client-id' }
+      : { twoFactorSeed: seed };
+    const login = runDeviceAccountLogin({
+      deviceId: 'board', platform, username: 'owner', password: 'test-password', ...secondFactor,
+    }, adb, resolver, pino({ level: 'silent' }));
+    let finished = false;
+    void login.then(() => { finished = true; });
+    for (let i = 0; i < 20 && !finished; i++) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      t.mock.timers.runAll();
+    }
+    assert.equal(finished, true);
+    const outcome = await login;
+    assert.equal(outcome.ok, !otherMailbox);
+    assert.equal(poll.mock.callCount(), isTikTok && !otherMailbox ? 1 : 0);
+    if (otherMailbox) {
+      assert.match(outcome.detail, /другую почту/);
+      assert.deepEqual(typed, ['owner', 'test-password']);
+    } else {
+      assert.deepEqual(typed, ['owner', 'test-password', isTikTok ? '654321' : authenticatorCode(seed, 59_000)]);
+    }
+  });
+}

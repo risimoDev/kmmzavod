@@ -346,6 +346,9 @@ export function createPublishWorker(deps: Deps): Worker {
           where: { id: socialAccountId },
         });
         accountName = accountRaw.accountName;
+        if (!accountRaw.isActive) {
+          throw new UnrecoverableError(`Social account ${socialAccountId} is disabled`);
+        }
         if (autopilotId && (accountRaw.authMethod !== 'device' || !accountRaw.deviceId ||
           accountRaw.tenantId !== tenantId || accountRaw.platform !== platform)) {
           throw new UnrecoverableError('Автопилот: аккаунт больше не привязан к плате для этой публикации');
@@ -359,9 +362,6 @@ export function createPublishWorker(deps: Deps): Worker {
           refreshToken: accountRaw.refreshToken ? decrypt(accountRaw.refreshToken) : null,
         };
 
-        if (!account.isActive) {
-          throw new UnrecoverableError(`Social account ${socialAccountId} is disabled`);
-        }
         if ((accountRaw.healthScore ?? 100) < 30) {
           throw new UnrecoverableError(`Social account ${socialAccountId} health score too low (${accountRaw.healthScore}) — paused for safety`);
         }

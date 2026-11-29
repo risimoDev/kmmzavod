@@ -111,8 +111,8 @@ function SettingsContent() {
     try {
       await socialAccountsApi.delete(deleteTarget.id);
       setAccounts(prev => prev.filter(a => a.id !== deleteTarget.id));
-    } catch {
-      setError("Не удалось отключить аккаунт");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Не удалось удалить аккаунт");
     }
     setDeleteTarget(null);
   };
@@ -393,7 +393,7 @@ function SettingsContent() {
             </AlertDialog.Title>
             <AlertDialog.Description className="text-xs text-text-secondary">
               Аккаунт <span className="font-medium text-text-primary">{deleteTarget?.accountName}</span>{" "}
-              ({platformLabel(deleteTarget?.platform ?? "")}) будет отключён. Ранее опубликованные видео останутся.
+              ({platformLabel(deleteTarget?.platform ?? "")}) будет удалён из списка. История публикаций сохранится.
             </AlertDialog.Description>
             <div className="flex justify-end gap-2">
               <AlertDialog.Cancel asChild>

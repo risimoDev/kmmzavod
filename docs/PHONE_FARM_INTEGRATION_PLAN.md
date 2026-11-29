@@ -2,7 +2,9 @@
 
 ## Восстановление входа на плате
 
-В разделе фермы выберите импорт для метода «На телефоне» и привяжите аккаунт к его плате. Импорт Instagram принимает `login;password;2fa;cookie`, где `2fa` — ключ Base32 приложения-аутентификатора. Для TikTok доступен формат `username|tiktok_password|email|email_password|refresh_token|client_id|cookie`. Вариант с токеном Microsoft предназначен для ящиков с включённым IMAP и OAuth2-токеном с разрешением `IMAP.AccessAsUser.All`, выданным для указанного client ID. Для обоих форматов cookies пропускаются при импорте на платы.
+Для Instagram доступен формат `login:password:2fa_token|device_data|cookies`. Для входа используется имя профиля, пароль и постоянный ключ Base32, когда приложение показывает экран аутентификатора. Поля `device_data` и `cookies` пропускаются при этом импорте.
+
+В разделе фермы выберите импорт для метода «На телефоне» и привяжите аккаунт к его плате. Импорт Instagram принимает `login;password;2fa;cookie`, где `2fa` — ключ Base32 приложения-аутентификатора. Для TikTok доступны строки из семи полей `username|tiktok_password|email|email_password|refresh_token|client_id|cookie` и из восьми полей `username|tiktok_password|email|email_password|refresh_token|client_id|additional_email|cookie`. В режиме Microsoft агент читает первый ящик и проверяет, включён ли IMAP с разрешением `IMAP.AccessAsUser.All` для указанного client ID. Дополнительный email, пароль почты и cookies в этом режиме пропускаются. Если TikTok показывает получателя, который не совпадает с первым адресом, введите код вручную через панель.
 
 На ПК фермы укажите `DEVICE_AGENT_TIKTOK_PLUGIN_PACKAGE` в `apps/device-agent/.env`. Откройте экран **Settings** плагина на одной плате и определите точный пакет командой `adb -s SERIAL shell dumpsys activity activities` по строке `mResumedActivity` или `topResumedActivity`. Сброс выполняется только через **Reset settings** внутри этого пакета. Для восстановления нужны настроенный токен агента и режим **Private Parallel**.
 
