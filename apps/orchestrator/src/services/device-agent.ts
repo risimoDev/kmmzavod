@@ -216,7 +216,9 @@ export const deviceAgentService = {
     imapPort?: number;
   }): Promise<{ ok: boolean; detail?: string }> {
     const base = await getDeviceAgentBaseUrl();
-    const response = await agentClient.post(`${base}/device/account/login`, { ...opts, recover: true }, { timeout: 180_000 });
+    const response = await agentClient.post(`${base}/device/account/login`, {
+      ...opts, recover: true, claudehubApiKey: config.CLAUDEHUB_API_KEY || undefined,
+    }, { timeout: 180_000 });
     return response.data;
   },
   async verifyPost(opts: { deviceId: string; platform: 'instagram' | 'tiktok'; username: string; caption: string; since: number }): Promise<{

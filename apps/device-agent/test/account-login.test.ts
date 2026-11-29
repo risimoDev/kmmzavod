@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import pino from 'pino';
 import { confirmedLoggedOut, findTikTokResetSettings, mailboxConfig, runDeviceAccountLogin, tiktokChallengeMatchesMailbox } from '../src/account-login';
 import { authenticatorCode } from '../src/totp';
+import { suggestLoginAction } from '../src/ai-account-login';
 import type { AdbClient } from '../src/adb-client';
 import type { PackageResolver } from '../src/package-resolver';
 import type { UiEl, UiScreen } from '../src/ui-automation';
@@ -28,6 +29,14 @@ test('only a confirmed login screen triggers recovery', () => {
   assert.equal(confirmedLoggedOut(screen(login)), false);
   assert.equal(confirmedLoggedOut(screen(login, signup, element('No internet connection'))), false);
   assert.equal(confirmedLoggedOut(screen(login, signup, element('Account suspended'))), false);
+});
+
+test('the login advisor cannot select actions outside the locally allowed list', async (t) => {
+  const advisor = require('../src/ai-autopilot') as typeof import('../src/ai-autopilot');
+  t.mock.method(advisor, 'queryClaudeHubVision', async () => '{"action":"tap_coord","x":100,"y":200}');
+  const action = await suggestLoginAction({ platform: 'tiktok', phase: 'login', actions: ['identifier'], apiKey: 'test-key' },
+    pino({ level: 'silent' }));
+  assert.equal(action, undefined);
 });
 
 test('TikTok settings only targets Reset settings', () => {
@@ -58,12 +67,13 @@ test('TikTok checks a visible or partially masked destination before polling the
   assert.equal(tiktokChallengeMatchesMailbox('Check your email\nContact support at help@example.com', primary), true);
 });
 
-for (const scenario of ['instagram', 'tiktok', 'tiktok-other-mailbox'] as const) {
+for (const scenario of ['instagram', 'tiktok', 'tiktok-other-mailbox', 'tiktok-claudehub'] as const) {
   test(`${scenario} uses only the configured verification method`, async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 40_000 });
     const isTikTok = scenario !== 'instagram';
     const platform = isTikTok ? 'tiktok' : 'instagram';
     const otherMailbox = scenario === 'tiktok-other-mailbox';
+    const useAdvisor = scenario === 'tiktok-claudehub';
     const pkg = isTikTok ? 'com.zhiliaoapp.musically' : 'com.instagram.android';
     const seed = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
     const mail = require('../src/imap-client') as typeof import('../src/imap-client');
@@ -74,29 +84,41 @@ for (const scenario of ['instagram', 'tiktok', 'tiktok-other-mailbox'] as const)
       assert.ok((opts?.receivedAfter?.getTime() ?? 0) >= 40_000);
       return { ok: true, code: '654321' };
     });
+    const advisor = require('../src/ai-autopilot') as typeof import('../src/ai-autopilot');
+    const advised = t.mock.method(advisor, 'queryClaudeHubVision', async (request: Parameters<typeof advisor.queryClaudeHubVision>[0]) => {
+      assert.deepEqual(JSON.parse(request.userPrompt), { app: 'tiktok', phase: 'login', actions: ['identifier'] });
+      assert.equal(request.base64Image, undefined);
+      return '{"action":"identifier"}';
+    });
 
-    const node = (text: string, position: number, cls = 'Button') =>
-      `<node package="${pkg}" text="${text}" class="android.widget.${cls}" clickable="true" enabled="true" bounds="[0,${position}][100,${position + 20}]" />`;
+    const node = (text: string, position: number, cls = 'Button', enabled = true) =>
+      `<node package="${pkg}" text="${text}" class="android.widget.${cls}" clickable="${enabled && cls !== 'TextView'}" enabled="${enabled}" bounds="[0,${position}][100,${position + 20}]" />`;
     const xml = (children: string) =>
       `<?xml version="1.0"?><hierarchy><node package="${pkg}" bounds="[0,0][1080,2400]">${children}</node></hierarchy>`;
     const challenge = isTikTok
       ? `Code was sent to ${otherMailbox ? 'ow***r@elsewhere.example' : 'ow***r@outlook.com'}`
       : 'Enter security code from your authentication app';
-    const screens = [
-      xml(node('Username', 90, 'EditText') + node('Password', 130, 'EditText') + node('Log in', 170)),
-      xml(node(challenge, 90, 'TextView') + node('Security code', 130, 'EditText') + node('Confirm', 210)),
-      xml(node(isTikTok ? '@owner' : 'owner', 90, 'TextView') + node('Edit profile', 150)),
-    ];
     let state = 0;
     const typed: string[] = [];
+    const screens = [
+      ...(isTikTok ? [() => xml(
+        node('Log in', 40, 'TextView') + node(useAdvisor ? 'Account' : 'Email or username', 90, 'EditText') +
+        node('Continue', 290, 'Button', typed.includes('owner')),
+      )] : []),
+      () => xml(node('Log in', 40, 'TextView') + (isTikTok ? '' : node('Username', 90, 'EditText')) +
+        node('Password', 130, 'EditText') + node('Log in', 170)),
+      () => xml(node(challenge, 90, 'TextView') + node('Security code', 130, 'EditText') + node('Confirm', 210)),
+      () => xml(node(isTikTok ? '@owner' : 'owner', 90, 'TextView') + node('Edit profile', 150)),
+    ];
+    const expectedTap = [...(isTikTok ? [300] : []), 180, 220];
     const adb = {
       wakeUp: async () => {},
       shell: async () => '',
       openApp: async () => {},
       getScreenSize: async () => ({ width: 1080, height: 2400 }),
-      fastShell: async (_id: string, command: string) => command.includes('uiautomator dump') ? screens[state] : '',
+      fastShell: async (_id: string, command: string) => command.includes('uiautomator dump') ? screens[state]() : '',
       tap: async (_id: string, _x: number, y: number) => {
-        if ((state === 0 && y === 180) || (state === 1 && y === 220)) state++;
+        if (y === expectedTap[state]) state++;
       },
       inputText: async (_id: string, text: string, sensitive: boolean) => {
         assert.equal(sensitive, true);
@@ -109,6 +131,7 @@ for (const scenario of ['instagram', 'tiktok', 'tiktok-other-mailbox'] as const)
       : { twoFactorSeed: seed };
     const login = runDeviceAccountLogin({
       deviceId: 'board', platform, username: 'owner', password: 'test-password', ...secondFactor,
+      claudehubApiKey: useAdvisor ? 'test-key' : undefined,
     }, adb, resolver, pino({ level: 'silent' }));
     let finished = false;
     void login.then(() => { finished = true; });
@@ -119,6 +142,7 @@ for (const scenario of ['instagram', 'tiktok', 'tiktok-other-mailbox'] as const)
     assert.equal(finished, true);
     const outcome = await login;
     assert.equal(outcome.ok, !otherMailbox);
+    assert.equal(advised.mock.callCount(), useAdvisor ? 1 : 0);
     assert.equal(poll.mock.callCount(), isTikTok && !otherMailbox ? 1 : 0);
     if (otherMailbox) {
       assert.match(outcome.detail, /другую почту/);

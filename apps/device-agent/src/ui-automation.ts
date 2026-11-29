@@ -16,6 +16,7 @@ export interface UiEl {
   clickable: boolean;
   enabled: boolean;
   focused: boolean;
+  password?: boolean;
   bounds: [number, number, number, number];
   parent: UiEl | null;
 }
@@ -54,6 +55,7 @@ export function parseUi(xml: string): UiScreen {
       clickable: attr(tag, 'clickable') === 'true',
       enabled: attr(tag, 'enabled') !== 'false',
       focused: attr(tag, 'focused') === 'true',
+      password: attr(tag, 'password') === 'true',
       bounds: b ? [Number(b[1]), Number(b[2]), Number(b[3]), Number(b[4])] : [0, 0, 0, 0],
       parent: stack[stack.length - 1] ?? null,
     };

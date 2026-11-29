@@ -110,9 +110,10 @@ export async function queryClaudeHubVision(params: {
   systemPrompt: string;
   userPrompt: string;
   base64Image?: string;
+  timeoutMs?: number;
   logger: Logger;
 }): Promise<string> {
-  const { apiKey, baseUrl, model, systemPrompt, userPrompt, base64Image, logger } = params;
+  const { apiKey, baseUrl, model, systemPrompt, userPrompt, base64Image, logger, timeoutMs = 15_000 } = params;
   const cleanBase = baseUrl.replace(/\/+$/, '');
 
   // 1. Try OpenAI-compatible endpoint (/v1/chat/completions or /chat/completions)
@@ -146,7 +147,7 @@ export async function queryClaudeHubVision(params: {
           Authorization: `Bearer ${apiKey}`,
           'Content-Type': 'application/json',
         },
-        timeout: 15_000,
+        timeout: timeoutMs,
         maxBodyLength: 50 * 1024 * 1024,
         maxContentLength: 50 * 1024 * 1024,
       }
@@ -191,7 +192,7 @@ export async function queryClaudeHubVision(params: {
         'anthropic-version': '2023-06-01',
         'Content-Type': 'application/json',
       },
-      timeout: 15_000,
+      timeout: timeoutMs,
       maxBodyLength: 50 * 1024 * 1024,
       maxContentLength: 50 * 1024 * 1024,
     }

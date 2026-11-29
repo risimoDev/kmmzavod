@@ -657,6 +657,7 @@ const DeviceAccountLoginBody = z.object({
   recover: z.boolean().default(false),
   imapHost: z.string().optional(),
   imapPort: z.number().int().min(1).max(65535).optional(),
+  claudehubApiKey: z.string().max(4096).optional(),
 });
 
 const accountLoginHandler = async (req: any, reply: any) => {

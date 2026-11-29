@@ -115,6 +115,7 @@ services:
       DEVICE_AGENT_ACCESSIBLE_API_URL: ${DEVICE_AGENT_ACCESSIBLE_API_URL:-}
       # Tenants allowed to drive the phone farm besides super_admins (comma-separated UUIDs)
       FARM_TENANT_IDS: ${FARM_TENANT_IDS:-}
+      CLAUDEHUB_API_KEY: ${CLAUDEHUB_API_KEY:-}
       # Optional shared secrets; enforced only when set on both sides (see .env.example)
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
       DEVICE_AGENT_TOKEN: ${DEVICE_AGENT_TOKEN:-}
@@ -182,6 +183,7 @@ services:
       AI_PROXY_URL: ${AI_PROXY_URL:-}
       PUBLISHER_URL: http://publisher:8200
       EDITOR_URL: http://editor:8300
+      CLAUDEHUB_API_KEY: ${CLAUDEHUB_API_KEY:-}
       # Home-PC bridge to the native ADB phone farm, reached over AmneziaWG (not a
       # docker-compose service — see infra/amneziawg/README.md).
       DEVICE_AGENT_URL: ${DEVICE_AGENT_URL:-http://10.66.66.2:8300}

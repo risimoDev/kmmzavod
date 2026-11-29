@@ -4,6 +4,7 @@ import type { PackageResolver } from './package-resolver';
 import { profileMatchesUsername } from './profile-stats';
 import { pollVerificationCode, isMicrosoftImap, type ImapConfig } from './imap-client';
 import { authenticatorCode } from './totp';
+import { suggestLoginAction, type LoginAction } from './ai-account-login';
 import { byLabel, clickTarget, dumpScreen, editTexts, isVisible, label, sleep, tapEl, type UiScreen, type UiEl } from './ui-automation';
 
 export interface DeviceAccountLoginRequest {
@@ -18,6 +19,7 @@ export interface DeviceAccountLoginRequest {
   emailOAuthClientId?: string;
   imapHost?: string;
   imapPort?: number;
+  claudehubApiKey?: string;
 }
 
 export interface DeviceAccountLoginResult {
@@ -30,7 +32,12 @@ export interface DeviceAccountLoginResult {
 }
 
 const LOGIN = /^(log in|log into your account|sign in|войти|вход|войти в аккаунт)$/i;
+const LOGIN_TITLE = /^(?:log in(?: to (?:your account|tiktok|instagram))?|sign in|enter (?:your )?password|вход(?: в (?:tiktok|instagram))?|войти|вход в аккаунт|введите пароль)$/i;
+const LOGIN_SUBMIT = /^(?:log in|sign in|continue|next|войти|войти в аккаунт|далее|продолжить)$/i;
 const LOGIN_METHOD = /^(?:use phone\s*\/\s*email\s*\/\s*username|use phone or email|email\s*\/\s*username|email or username|телефон\s*\/\s*почта\s*\/\s*имя пользователя|почта\s*\/\s*имя пользователя|войти через пароль|log in with password)$/i;
+const PASSWORD_METHOD = /^(?:use password(?: instead)?|log in with password|sign in with password|войти с паролем|войти через пароль|использовать пароль)$/i;
+const OTHER_OPTIONS = /^(?:try another way|use another method|other (?:login|verification) (?:options|methods)|попробовать другой способ|другие способы (?:входа|подтверждения))$/i;
+const VERIFY_METHOD = /verification method|verify your identity|способ подтверждения|подтвердите личность/i;
 const SIGN_UP = /^(sign up(?: for tiktok)?|log in or sign up|create new account|регистрация|зарегистрироваться|создать аккаунт)$/i;
 const PASSWORD = /password|пароль/i;
 const USERNAME = /username|user_name|email|login|identifier|имя пользователя|электронная почта|логин|^почта$/i;
@@ -41,17 +48,41 @@ const EMAIL_CHALLENGE = /check your (?:email|inbox)|(?:sent|send).{0,45}(?:email
 const BLOCKER = /captcha|verify (?:to continue|you.re human)|security check|try again later|too many attempts|account (?:suspended|banned|locked)|капч[аиу]|слишком много попыток|аккаунт заблокирован|попробуйте позже/i;
 const NETWORK = /no (?:internet|network) connection|network error|нет (?:сети|соединения)|ошибка сети/i;
 const EDIT_PROFILE = /^(edit profile|редактировать профиль|изменить профиль)$/i;
+const LOGIN_BUDGET_MS = 135_000;
 
 const labels = (screen: UiScreen) => screen.els.map(label).join('\n');
 const idLabel = (el: UiEl) => `${label(el)} ${el.resId.split('/').pop() ?? ''}`;
-const button = (screen: UiScreen, pattern: RegExp) => {
-  const el = byLabel(screen, pattern);
-  return el && clickTarget(el).clickable ? el : undefined;
-};
+const passwordField = (el: UiEl) => el.password || PASSWORD.test(idLabel(el));
+const matchesLabel = (el: UiEl, pattern: RegExp) => pattern.test(el.text.trim()) || pattern.test(el.desc.trim());
+
+function button(screen: UiScreen, pattern: RegExp, includeDisabled = false): UiEl | undefined {
+  return screen.els.find((el) => {
+    if (el.pkg !== screen.pkg || !isVisible(el) || !matchesLabel(el, pattern)) return false;
+    const target = clickTarget(el);
+    return target.clickable && !/(?:EditText|AutoCompleteTextView)$/.test(target.cls) &&
+      (includeDisabled || (el.enabled && target.enabled));
+  });
+}
+
+function credentialForm(screen: UiScreen) {
+  if (!byLabel(screen, LOGIN_TITLE) && !button(screen, LOGIN, true)) return undefined;
+  if (!screen.els.some((el) => el.pkg === screen.pkg && isVisible(el) && matchesLabel(el, LOGIN_SUBMIT))) return undefined;
+  const editable = editTexts(screen).filter((el) => el.enabled && el.pkg === screen.pkg);
+  const password = editable.find(passwordField);
+  const identifier = editable.find((el) => el !== password && USERNAME.test(idLabel(el))) ??
+    (password && editable.length === 2 ? editable.find((el) => el !== password) : undefined);
+  return { editable, identifier, password };
+}
 
 export function confirmedLoggedOut(screen: UiScreen): boolean {
   const text = labels(screen);
   if (NETWORK.test(text) || BLOCKER.test(text)) return false;
+  if (!codeField(screen) && !VERIFY_METHOD.test(text)) {
+    const form = credentialForm(screen);
+    if (form && (form.password || (form.editable.length === 1 && form.identifier))) return true;
+    if (byLabel(screen, LOGIN_TITLE) && (button(screen, OTHER_OPTIONS) ||
+      (form?.editable.length === 1 && form.editable[0].password === false))) return true;
+  }
   if (button(screen, LOGIN_METHOD) && byLabel(screen, /^(?:log in to tiktok|вход в tiktok)$/i)) return true;
   if (!button(screen, LOGIN)) return false;
   return !!byLabel(screen, SIGN_UP) || editTexts(screen).some((el) => PASSWORD.test(idLabel(el))) ||
@@ -60,8 +91,9 @@ export function confirmedLoggedOut(screen: UiScreen): boolean {
 
 function codeField(screen: UiScreen): UiEl | undefined {
   const fields = editTexts(screen);
-  return fields.find((el) => CODE_FIELD.test(idLabel(el))) ??
-    (fields.length === 1 && CODE_SCREEN.test(labels(screen)) ? fields[0] : undefined);
+  const candidates = fields.filter((el) => el.enabled && el.pkg === screen.pkg && !passwordField(el));
+  return candidates.find((el) => CODE_FIELD.test(idLabel(el))) ??
+    (fields.length === 1 && candidates.length === 1 && CODE_SCREEN.test(labels(screen)) ? candidates[0] : undefined);
 }
 
 export function tiktokChallengeMatchesMailbox(text: string, email: string): boolean {
@@ -164,6 +196,7 @@ export async function runDeviceAccountLogin(
 ): Promise<DeviceAccountLoginResult> {
   const { deviceId, platform, password } = req;
   const username = req.username.replace(/^@+/, '').trim();
+  const deadline = Date.now() + LOGIN_BUDGET_MS;
   const fail = (detail: string): DeviceAccountLoginResult => ({ ok: false, deviceId, platform, detail });
   const finish = (alreadyLoggedIn = false): DeviceAccountLoginResult =>
     ({ ok: true, deviceId, platform, alreadyLoggedIn, detail: 'Вход подтверждён в собственном профиле' });
@@ -178,9 +211,28 @@ export async function runDeviceAccountLogin(
     await adb.openApp(deviceId, pkg);
     await sleep(1600);
     const read = () => screenFor(adb, deviceId, pkg);
+    const readSubmit = async (stage: 'identifier' | 'password'): Promise<UiEl | undefined> => {
+      for (let attempt = 0; attempt < 3 && Date.now() < deadline; attempt++) {
+        await sleep(300);
+        const current = await read();
+        if (!current) continue;
+        const text = labels(current);
+        if (NETWORK.test(text) || BLOCKER.test(text) || codeField(current)) return undefined;
+        const form = credentialForm(current);
+        if (!form) continue;
+        if (stage === 'password' ? !form.password : form.password || form.editable.length !== 1) return undefined;
+        const control = button(current, LOGIN_SUBMIT);
+        if (control) return control;
+      }
+      return undefined;
+    };
     let screen = await read();
     if (!screen) return fail('Не удалось прочитать экран входа');
-    if (!confirmedLoggedOut(screen) && !codeField(screen)) {
+    if (NETWORK.test(labels(screen)) || BLOCKER.test(labels(screen))) {
+      return fail('Вход остановлен из-за ошибки сети или запроса проверки на телефоне');
+    }
+    if (codeField(screen)) return fail('Приложение уже ждёт код. Введите его вручную через панель.');
+    if (!confirmedLoggedOut(screen)) {
       if (await verifyOwnProfile(adb, deviceId, pkg, platform, username)) return finish(true);
       screen = await read();
     }
@@ -189,10 +241,14 @@ export async function runDeviceAccountLogin(
     }
     if (!password) return fail('Укажите пароль для повторного входа');
 
+    let identifierSubmittedAt: Date | undefined;
+    let passwordSubmittedAt: Date | undefined;
     let submittedAfter: Date | undefined;
     let sentEmail = false;
     let selectedVerificationMethod = false;
-    for (let step = 0; step < 7; step++) {
+    const navigation = new Set<string>();
+    let aiAttempts = 0;
+    for (let step = 0; step < 12 && Date.now() < deadline; step++) {
       if (!screen) return fail('Приложение не показало следующий экран входа');
       const text = labels(screen);
       if (NETWORK.test(text) || BLOCKER.test(text)) return fail('Вход остановлен из-за ошибки сети или запроса проверки на телефоне');
@@ -225,7 +281,9 @@ export async function runDeviceAccountLogin(
           if (platform === 'tiktok' && !tiktokChallengeMatchesMailbox(text, email.email)) {
             return fail('TikTok отправляет код на другую почту. Введите код вручную.');
           }
-          const result = await pollVerificationCode(email, { platform, maxWaitSec: 75, receivedAfter: submittedAfter });
+          const maxWaitSec = Math.min(75, Math.floor((deadline - Date.now()) / 1000));
+          if (maxWaitSec < 1) return fail('Истекло время автоматического входа. Введите код вручную.');
+          const result = await pollVerificationCode(email, { platform, maxWaitSec, receivedAfter: submittedAfter });
           if (!result.ok || !result.code) return fail(result.error || 'Код не получен. Введите его на плате.');
           code = result.code;
           codeMailbox = email.email;
@@ -241,34 +299,99 @@ export async function runDeviceAccountLogin(
         break;
       }
 
-      const fields = editTexts(screen);
-      const pass = fields.find((el) => PASSWORD.test(idLabel(el)));
-      const login = fields.find((el) => el !== pass && USERNAME.test(idLabel(el))) ??
-        (pass && fields.length === 2 ? fields.find((el) => el !== pass) : undefined);
-      const submit = button(screen, LOGIN);
-      if (pass && login && submit && !submittedAfter) {
-        await enterText(adb, deviceId, login, username);
-        const updated = await read();
-        const passwordField = updated && editTexts(updated).find((el) => PASSWORD.test(idLabel(el)));
-        if (!passwordField) return fail('Поле пароля больше не видно');
-        await enterText(adb, deviceId, passwordField, password);
-        const filled = await read();
-        const submitButton = filled && button(filled, LOGIN);
-        if (!submitButton) return fail('Кнопка входа недоступна');
-        submittedAfter = new Date();
+      const form = credentialForm(screen);
+      if (form?.editable.length && submittedAfter && !VERIFY_METHOD.test(text) && Date.now() - submittedAfter.getTime() < 7_000 &&
+        (passwordSubmittedAt || (identifierSubmittedAt && !form.password))) {
+        // A slow response can leave a completed form visible for several seconds.
+        await sleep(1300);
+        screen = await read();
+        continue;
+      }
+      if (form?.password && !passwordSubmittedAt) {
+        let target = form.password;
+        if (form.identifier) {
+          await enterText(adb, deviceId, form.identifier, username);
+          const updated = await read();
+          const passwordInput = updated && credentialForm(updated)?.password;
+          if (!passwordInput) return fail('Поле пароля больше не видно');
+          target = passwordInput;
+        } else if (!identifierSubmittedAt && !screen.els.some((el) => isVisible(el) && el.pkg === pkg &&
+          /^@?[a-z\d._]+$/i.test(label(el)) && label(el).toLowerCase().replace(/^@/, '') === username.toLowerCase())) {
+          return fail('Вернитесь к полю логина, чтобы выбрать нужный аккаунт перед вводом пароля.');
+        }
+        await enterText(adb, deviceId, target, password);
+        const submitButton = await readSubmit('password');
+        if (!submitButton) return fail('Кнопка подтверждения пароля недоступна');
+        submittedAfter = passwordSubmittedAt = new Date();
         await tapEl(adb, deviceId, submitButton);
-      } else if (!submittedAfter) {
-        const next = button(screen, LOGIN_METHOD) ?? submit;
-        if (!next) return fail('Форма входа не распознана');
-        await tapEl(adb, deviceId, next);
-      } else if (!selectedVerificationMethod && /verification method|verify your identity|способ подтверждения|подтвердите личность/i.test(text)) {
+        await sleep(1300);
+        screen = await read();
+        continue;
+      }
+
+      const verifying = Boolean(submittedAfter && VERIFY_METHOD.test(text));
+      if (verifying && !selectedVerificationMethod) {
         const preferred = platform === 'instagram' && req.twoFactorSeed
           ? /^(?:authentication app|authenticator app|приложение-аутентификатор)$/i
           : /^(?:email|verify by email|email verification|электронная почта|по почте)$/i;
         const method = button(screen, preferred);
-        if (!method) break;
-        selectedVerificationMethod = true;
-        await tapEl(adb, deviceId, method);
+        if (method) {
+          selectedVerificationMethod = true;
+          await tapEl(adb, deviceId, method);
+          await sleep(1300);
+          screen = await read();
+          continue;
+        }
+      }
+
+      let identifier = !identifierSubmittedAt && !passwordSubmittedAt && form?.editable.length === 1 ? form.identifier : undefined;
+      let next: UiEl | undefined;
+      if (!identifier && !verifying && !passwordSubmittedAt) {
+        for (const pattern of [PASSWORD_METHOD, LOGIN_METHOD, LOGIN]) {
+          if (navigation.has(pattern.source) || (pattern === LOGIN && form?.editable.length)) continue;
+          next = button(screen, pattern);
+          if (next) { navigation.add(pattern.source); break; }
+        }
+      }
+      if (!identifier && !next && aiAttempts < 2 && Date.now() + 13_000 < deadline) {
+        const options = new Map<LoginAction, UiEl>();
+        if (!identifierSubmittedAt && !passwordSubmittedAt && !verifying && form?.editable.length === 1 &&
+          form.editable[0].password === false && !form.password && byLabel(screen, LOGIN_TITLE)) {
+          options.set('identifier', form.editable[0]);
+        }
+        const kind = verifying ? 'verification_options' : 'login_options';
+        if ((verifying || (!passwordSubmittedAt && byLabel(screen, LOGIN_TITLE))) && !navigation.has(kind)) {
+          const more = button(screen, OTHER_OPTIONS);
+          if (more) options.set(kind, more);
+        }
+        if (options.size) {
+          aiAttempts++;
+          const action = await suggestLoginAction({
+            platform, phase: verifying ? 'verification' : 'login',
+            actions: [...options.keys()], apiKey: req.claudehubApiKey,
+          }, logger);
+          if (action) {
+            const fresh = await read();
+            if (!fresh || fresh.xml !== screen.xml) {
+              screen = fresh;
+              continue;
+            }
+          }
+          if (action === 'identifier') identifier = options.get(action);
+          else if (action) {
+            navigation.add(action);
+            next = options.get(action);
+          }
+        }
+      }
+      if (identifier) {
+        await enterText(adb, deviceId, identifier, username);
+        const submitButton = await readSubmit('identifier');
+        if (!submitButton) return fail('Кнопка «Продолжить» после ввода логина недоступна');
+        submittedAfter = identifierSubmittedAt = new Date();
+        await tapEl(adb, deviceId, submitButton);
+      } else if (next) {
+        await tapEl(adb, deviceId, next);
       } else {
         break;
       }
@@ -276,7 +399,7 @@ export async function runDeviceAccountLogin(
       screen = await read();
     }
 
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 3 && Date.now() < deadline; attempt++) {
       await sleep(1400);
       screen = await read();
       if (!screen) continue;

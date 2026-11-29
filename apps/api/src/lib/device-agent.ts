@@ -635,7 +635,7 @@ export const deviceAgentClient = {
     detail: string;
     error?: string;
   }> {
-    return agentPost('/device/account/login', opts, { timeout: 180_000 });
+    return agentPost('/device/account/login', { ...opts, claudehubApiKey: config.CLAUDEHUB_API_KEY || undefined }, { timeout: 180_000 });
   },
 
   async testEmail(opts: {
