@@ -15,6 +15,7 @@ import { verifyRecentPost } from './verify-post';
 import { PackageResolver } from './package-resolver';
 import { confirmedAuthenticatorChallenge, confirmedLoggedOut, resetTikTokModSettings, runDeviceAccountLogin, submitVerificationCodeOnDevice } from './account-login';
 import { applyDeviceCookies } from './account-cookies';
+import { runDeviceWarmup } from './account-warmup';
 import { dumpScreen } from './ui-automation';
 import { testImapConnection, pollVerificationCode } from './imap-client';
 import { deviceMutex } from './lib/device-mutex';
@@ -761,6 +762,58 @@ const deviceCookiesHandler = async (req: any, reply: any) => {
 
 app.post('/device/account/cookies', deviceCookiesHandler);
 app.post('/account/cookies', deviceCookiesHandler);
+
+// ── Fully automatic account warmup (profile audit → autofill → feed → likes) ──
+
+const WarmupBody = z.object({
+  deviceId: z.string().min(1),
+  platform: z.enum(['tiktok', 'instagram']),
+  username: z.string().max(120).optional(),
+  niche: z.string().max(120).optional(),
+  fillProfile: z.boolean().default(true),
+  videos: z.number().int().min(1).max(40).optional(),
+  likes: z.number().int().min(0).max(20).optional(),
+  likeProbability: z.number().min(0).max(1).optional(),
+  /** Прогрев должен идти через прокси платы, иначе отменяем (защита аккаунта). */
+  checkIpFirst: z.boolean().default(true),
+  /** Стадия прогрева: cold ведёт себя осторожнее. */
+  status: z.enum(['cold', 'warming', 'warm']).default('cold'),
+});
+
+const warmupHandler = async (req: any, reply: any) => {
+  const parsed = WarmupBody.safeParse(req.body);
+  if (!parsed.success) {
+    reply.code(400);
+    return { ok: false, error: parsed.error.flatten() };
+  }
+
+  let unlock: (() => void) | undefined;
+  let release: (() => void) | undefined;
+  try {
+    unlock = await deviceMutex.acquire(parsed.data.deviceId, DEVICE_WAIT_MS);
+    if (parsed.data.checkIpFirst) {
+      const guard = await proxyManager.preflight(parsed.data.deviceId);
+      if (!guard.ok) {
+        reply.code(502);
+        return { ok: false, detail: `${guard.detail}. Прогрев отменён, чтобы не светить аккаунт.`, ipCheck: guard.ipCheck };
+      }
+    }
+    release = await proxyManager.acquireTaskLease(parsed.data.deviceId);
+    const result = await runDeviceWarmup(parsed.data, adb, packageResolver, logger, { status: parsed.data.status });
+    if (!result.ok) reply.code(502);
+    return result;
+  } catch (err) {
+    logger.error({ err }, 'device-agent: /device/account/warmup failed');
+    reply.code(502);
+    return { ok: false, detail: err instanceof Error ? err.message : String(err) };
+  } finally {
+    release?.();
+    unlock?.();
+  }
+};
+
+app.post('/device/account/warmup', warmupHandler);
+app.post('/account/warmup', warmupHandler);
 
 const TestEmailBody = z.object({
   email: z.string().email(),

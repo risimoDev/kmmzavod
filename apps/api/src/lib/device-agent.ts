@@ -647,6 +647,21 @@ export const deviceAgentClient = {
     return agentPost('/device/account/cookies', opts, { timeout: 180_000 });
   },
 
+  async warmup(opts: {
+    deviceId: string;
+    platform: 'tiktok' | 'instagram';
+    username?: string;
+    niche?: string;
+    fillProfile?: boolean;
+    videos?: number;
+    likes?: number;
+    likeProbability?: number;
+    status?: 'cold' | 'warming' | 'warm';
+    checkIpFirst?: boolean;
+  }): Promise<{ ok: boolean; detail?: string; profile?: { checked: boolean; empty: boolean; filled: string[]; avatarPresent: boolean }; stats?: { videosWatched: number; likesGiven: number; seconds: number } }> {
+    return agentPost('/device/account/warmup', opts, { timeout: 600_000 });
+  },
+
   async testEmail(opts: {
     email: string;
     password?: string;

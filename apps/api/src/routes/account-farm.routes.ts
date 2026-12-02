@@ -1083,6 +1083,131 @@ export async function accountFarmRoutes(app: FastifyInstance) {
     return reply.send({ updated: true, stored: Object.keys(cookies).length, account: { platform: account.platform, deviceId: account.deviceId } });
   });
 
+  // ── Fully automatic warmup (profile autofill + feed watching + likes) ─────
+
+  const WarmupToggleBody = z.object({ enabled: z.boolean() });
+  const WarmupBulkBody = z.object({
+    platform: z.enum(['tiktok', 'instagram']),
+    enabled: z.boolean(),
+  });
+  const WarmupRunBody = z.object({
+    fillProfile: z.boolean().optional(),
+    videos: z.number().int().min(1).max(40).optional(),
+    likes: z.number().int().min(0).max(20).optional(),
+  });
+
+  /** Прогрев идёт только по аккаунтам платформы на привязанной плате. */
+  const warmupTarget = async (id: string, tenantId: string, reply: any) => {
+    const account = await db.socialAccount.findFirst({
+      where: { id, tenantId, deletedAt: null },
+      select: {
+        id: true, platform: true, authMethod: true, deviceId: true, accountName: true,
+        sessionData: true, warmupStatus: true, warmupCount: true, warmupStartedAt: true,
+        healthScore: true, niche: true,
+      },
+    });
+    if (!account) { reply.status(404).send({ error: 'Account not found' }); return null; }
+    if (account.authMethod !== 'device') { reply.status(400).send({ error: 'Прогрев на плате доступен только для аккаунтов с методом device' }); return null; }
+    if (!account.deviceId) { reply.status(400).send({ error: 'Аккаунт не привязан к плате' }); return null; }
+    if (account.platform !== 'tiktok' && account.platform !== 'instagram') {
+      reply.status(400).send({ error: `Прогрев не поддерживается для платформы ${account.platform}` });
+      return null;
+    }
+    return account;
+  };
+
+  app.patch('/social-accounts/:id/warmup', async (request, reply) => {
+    const { tenantId } = request.user;
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const body = WarmupToggleBody.parse(request.body);
+    const account = await warmupTarget(id, tenantId, reply);
+    if (!account) return reply;
+
+    const updated = await db.socialAccount.updateMany({
+      where: { id, tenantId, deletedAt: null },
+      data: { warmupEnabled: body.enabled, ...(body.enabled && !account.warmupStartedAt ? { warmupStartedAt: new Date() } : {}) },
+    });
+    if (!updated.count) return reply.status(404).send({ error: 'Account not found' });
+    logger.info({ accountId: id, enabled: body.enabled }, 'Warmup toggled');
+    return reply.send({ updated: true, warmupEnabled: body.enabled });
+  });
+
+  app.post('/farm/warmup/bulk', async (request, reply) => {
+    const { tenantId } = request.user;
+    const body = WarmupBulkBody.parse(request.body);
+    const result = await db.socialAccount.updateMany({
+      where: {
+        tenantId, deletedAt: null, isActive: true,
+        authMethod: 'device', platform: body.platform, deviceId: { not: null },
+      },
+      data: { warmupEnabled: body.enabled },
+    });
+    logger.info({ tenantId, platform: body.platform, enabled: body.enabled, count: result.count }, 'Warmup bulk toggled');
+    return reply.send({ updated: result.count, warmupEnabled: body.enabled });
+  });
+
+  app.post('/social-accounts/:id/warmup', async (request, reply) => {
+    const { tenantId } = request.user;
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const body = WarmupRunBody.parse(request.body ?? {});
+    const account = await warmupTarget(id, tenantId, reply);
+    if (!account) return reply;
+
+    let creds: Record<string, unknown> = {};
+    if (account.sessionData) {
+      try { creds = JSON.parse(decrypt(account.sessionData)); } catch { creds = {}; }
+    }
+    const username = typeof creds.username === 'string' && creds.username.trim()
+      ? creds.username.trim()
+      : account.accountName;
+
+    try {
+      const res = await deviceAgentClient.warmup({
+        deviceId: account.deviceId!,
+        platform: account.platform as 'tiktok' | 'instagram',
+        username,
+        niche: account.niche ?? undefined,
+        fillProfile: body.fillProfile,
+        videos: body.videos,
+        likes: body.likes,
+        status: (account.warmupStatus as 'cold' | 'warming' | 'warm') ?? 'cold',
+      });
+      if (!res.ok) return reply.status(502).send(res);
+
+      const nextCount = account.warmupCount + 1;
+      const startedAt = account.warmupStartedAt ?? new Date();
+      const daysSinceStart = (Date.now() - startedAt.getTime()) / 86_400_000;
+      const status = account.warmupStatus === 'cold'
+        ? 'warming'
+        : account.warmupStatus === 'warming' && nextCount >= 5 && daysSinceStart >= 5 ? 'warm' : account.warmupStatus;
+
+      await db.socialAccount.updateMany({
+        where: { id, tenantId, deletedAt: null },
+        data: {
+          warmupCount: nextCount,
+          warmupStatus: status,
+          warmupStartedAt: startedAt,
+          lastWarmupAt: new Date(),
+          lastError: null,
+          healthScore: Math.min(100, account.healthScore + 2),
+          ...(res.profile?.filled.length ? { profileFilledAt: new Date() } : {}),
+        },
+      });
+
+      const parts = [
+        `видео: ${res.stats?.videosWatched ?? 0}`,
+        `лайков: ${res.stats?.likesGiven ?? 0}`,
+        res.profile?.filled.length ? `заполнено: ${res.profile.filled.join(', ')}` : '',
+        !res.profile?.avatarPresent ? 'аватар не задан' : '',
+      ].filter(Boolean);
+      return reply.send({ ...res, detail: `Прогрев выполнен (${parts.join(', ')})` });
+    } catch (err) {
+      const detail = describeDeviceAgentError(err);
+      await db.socialAccount.updateMany({ where: { id, tenantId, deletedAt: null }, data: { lastError: `warmup: ${detail}`.slice(0, 1000) } });
+      return reply.status(502).send({ error: detail });
+    }
+  });
+
   // ── Auto-Login on Phone Farm Board ────────────────────────────────────────
 
   app.post('/social-accounts/:id/device-login', async (request, reply) => {

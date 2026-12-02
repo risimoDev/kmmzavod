@@ -266,7 +266,29 @@ export const deviceAgentService = {
     );
   },
 
-  async listDevices(): Promise<{ ok: boolean; raw?: unknown; proxies?: Record<string, DeviceProxyConfig>; apps?: Record<string, any>; error?: string }> {
+  /** Полный автоматический прогрев: профиль, лента, лайки (мутекс и IP-проверка на агенте). */
+  async warmup(opts: {
+    deviceId: string;
+    platform: 'instagram' | 'tiktok';
+    username?: string;
+    niche?: string;
+    fillProfile?: boolean;
+    status?: 'cold' | 'warming' | 'warm';
+    checkIpFirst?: boolean;
+  }): Promise<{ ok: boolean; detail?: string; profile?: { checked: boolean; empty: boolean; filled: string[]; avatarPresent: boolean }; stats?: { videosWatched: number; likesGiven: number; seconds: number } }> {
+    return requestWithFallback((base) =>
+      agentClient.post(`${base}/device/account/warmup`, opts, { timeout: 10 * 60_000 }),
+    );
+  },
+
+  async listDevices(): Promise<{
+    ok: boolean;
+    raw?: Array<{ serial: string; state: string }>;
+    proxies?: Record<string, DeviceProxyConfig>;
+    apps?: Record<string, Record<string, { installed?: boolean }>>;
+    proxyStatus?: Record<string, { route?: string; applyError?: string }>;
+    error?: string;
+  }> {
     return requestWithFallback((base) => agentClient.get(`${base}/devices`, { timeout: 30_000 }));
   },
 

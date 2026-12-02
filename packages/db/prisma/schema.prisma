@@ -868,6 +868,9 @@ model SocialAccount {
   accountGroupId     String?        @map("account_group_id") @db.Uuid
   proxyId            String?        @map("proxy_id") @db.Uuid
   deviceFingerprint  Json?          @map("device_fingerprint")
+  // Fully automatic board warmup: profile audit/autofill + feed watching + likes.
+  warmupEnabled      Boolean        @default(false) @map("warmup_enabled")
+  profileFilledAt    DateTime?      @map("profile_filled_at") // last successful autofill (audit once filled)
   warmupStatus       String         @default("cold") @map("warmup_status") // cold, warming, warm
   warmupStartedAt    DateTime?      @map("warmup_started_at") // first successful warmup action
   lastWarmupAt       DateTime?      @map("last_warmup_at") // last warmup action (scheduler paces ~1/day)
@@ -1500,6 +1503,7 @@ enum AutopilotStatus {
   active // работает
   paused // поставлен на паузу пользователем
   error // остановлен после серии ошибок — нужна проверка
+  preparing // фоновая диагностика аккаунтов, публикации удерживаются
 
   @@map("autopilot_status")
 }
@@ -1585,6 +1589,7 @@ model Autopilot {
   nextWindowAt        DateTime?        @map("next_window_at")
   lastWindowAt        DateTime?        @map("last_window_at")
   lastTickAt          DateTime?        @map("last_tick_at")
+  preparationReport   Json?            @map("preparation_report")
   consecutiveFailures Int              @default(0) @map("consecutive_failures")
   forceProduce        Boolean          @default(false) @map("force_produce") // «Смонтировать сейчас»: один батч вне расчёта спроса
   lastError           String?          @map("last_error")

@@ -523,6 +523,8 @@ export interface FarmSocialAccount {
   warmupCount?: number;
   warmupStartedAt?: string | null;
   lastWarmupAt?: string | null;
+  warmupEnabled?: boolean;
+  profileFilledAt?: string | null;
   dailyPostCount: number;
   lastPostAt: string | null;
   shadowBanDetected: boolean;
@@ -619,6 +621,20 @@ export const accountFarmApi = {
     if (params.limit) q.set('limit', String(params.limit));
     return apiFetch<{ accounts: FarmSocialAccount[]; total: number; page: number; limit: number }>(`/api/v1/farm/social-accounts?${q}`);
   },
+
+  setAccountWarmup: (id: string, enabled: boolean) =>
+    apiFetch<{ updated: boolean; warmupEnabled: boolean }>(`/api/v1/farm/social-accounts/${id}/warmup`, {
+      method: 'PATCH', body: JSON.stringify({ enabled }),
+    }),
+
+  bulkAccountWarmup: (platform: 'tiktok' | 'instagram', enabled: boolean) =>
+    apiFetch<{ updated: number; warmupEnabled: boolean }>('/api/v1/farm/warmup/bulk', {
+      method: 'POST', body: JSON.stringify({ platform, enabled }),
+    }),
+
+  runAccountWarmup: (id: string) =>
+    apiFetch<{ ok: boolean; detail?: string; stats?: { videosWatched: number; likesGiven: number } }>(
+      `/api/v1/farm/social-accounts/${id}/warmup`, { method: 'POST' }),
 
   bulkImportAccounts: (body: {
     accounts: Array<{
@@ -2294,7 +2310,7 @@ export const notificationsApi = {
 
 // ── Autopilot (новая фабрика: монтаж → уникализация → ферма телефонов) ─────────
 
-export type AutopilotStatus = 'draft' | 'active' | 'paused' | 'error';
+export type AutopilotStatus = 'draft' | 'active' | 'paused' | 'error' | 'preparing';
 export type AutopilotBatchStatus =
   | 'pending' | 'scripting' | 'analyzing' | 'rendering' | 'uniquifying' | 'ready' | 'failed';
 
@@ -2347,6 +2363,11 @@ export interface Autopilot extends Omit<AutopilotInput, 'voiceSpeed'> {
   nextWindowAt: string | null;
   lastWindowAt: string | null;
   lastTickAt: string | null;
+  preparationReport?: {
+    checkedAt: string | null;
+    agentReachable: boolean | null;
+    accounts: Array<{ id: string; accountName: string; platform: string; deviceId: string | null; blockers: string[] }>;
+  } | null;
   consecutiveFailures: number;
   lastError: string | null;
   montagesProduced: number;
@@ -2502,6 +2523,8 @@ export const autopilotApi = {
     apiFetch<{ autopilot: Autopilot; warnings: string[] }>(`/api/v1/autopilots/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   activate: (id: string) =>
     apiFetch<{ autopilot: Autopilot; warnings: string[] }>(`/api/v1/autopilots/${id}/activate`, { method: 'POST' }),
+  prepare: (id: string) =>
+    apiFetch<{ ok: boolean; message: string }>(`/api/v1/autopilots/${id}/prepare`, { method: 'POST' }),
   pause: (id: string) => apiFetch<{ autopilot: Autopilot }>(`/api/v1/autopilots/${id}/pause`, { method: 'POST' }),
   produceNow: (id: string) =>
     apiFetch<{ ok: boolean; message: string }>(`/api/v1/autopilots/${id}/produce-now`, { method: 'POST' }),

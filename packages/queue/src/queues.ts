@@ -364,6 +364,8 @@ export interface DistributeJobPayload {
 export interface AccountWarmupPayload {
   socialAccountId: string;
   tenantId: string;
+  /** `manual` runs even when the account's warmup toggle is off. */
+  mode?: 'auto' | 'manual';
 }
 
 export interface ShadowBanCheckPayload {

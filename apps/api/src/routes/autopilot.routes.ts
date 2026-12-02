@@ -645,11 +645,25 @@ export async function autopilotRoutes(app: FastifyInstance) {
   });
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────
+  app.post('/:id/prepare', async (req, reply) => {
+    const { tenantId } = req.user;
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const changed = await db.autopilot.updateMany({
+      where: { id, tenantId, status: { not: 'preparing' } },
+      data: { status: 'preparing', nextWindowAt: null, preparationReport: { checkedAt: null, agentReachable: null, accounts: [] } },
+    });
+    if (!changed.count && !await db.autopilot.findFirst({ where: { id, tenantId }, select: { id: true } })) {
+      return reply.code(404).send({ error: 'NotFound' });
+    }
+    return { ok: true, message: 'Подготовка включена. Очередь автопилота удерживается, начатые операции могут завершиться.' };
+  });
+
   app.post('/:id/activate', async (req, reply) => {
     const { tenantId } = req.user;
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
     const ap = await db.autopilot.findFirst({ where: { id, tenantId } });
     if (!ap) return reply.code(404).send({ error: 'NotFound' });
+    if (ap.status === 'preparing') return reply.code(409).send({ error: 'Conflict', message: 'Сначала выключите подготовку аккаунтов' });
 
     const sources = await sourceStats(tenantId, ap.projectId, ap.id);
     if (sources.total === 0) {
@@ -663,15 +677,16 @@ export async function autopilotRoutes(app: FastifyInstance) {
     const eligible = accounts.filter((a) => a.ok).length;
     const proxyMode = await deviceAgentClient.getProxyMode().catch(() => null);
 
-    const updated = await db.autopilot.update({
-      where: { id },
+    const updated = await db.autopilot.updateMany({
+      where: { id, tenantId, status: { not: 'preparing' } },
       data: { status: 'active', consecutiveFailures: 0, lastError: null, nextWindowAt: null },
     });
+    if (!updated.count) return reply.code(409).send({ error: 'Conflict', message: 'Состояние автопилота изменилось. Обновите страницу.' });
     await db.autopilotRun.create({
       data: { autopilotId: id, tenantId, kind: 'info', message: `Автопилот запущен (телефонов готово: ${eligible}, исходников: ${sources.total})` },
     });
     return {
-      autopilot: updated,
+      autopilot: await db.autopilot.findFirst({ where: { id, tenantId } }),
       warnings: [
         ...(eligible === 0 ? ['Нет готовых телефонов — монтаж начнётся, как только появится хотя бы один'] : []),
         ...(!keys.openrouter ? ['Ключ OpenRouter не задан — сценарии будут шаблонными'] : []),
@@ -780,6 +795,9 @@ export async function autopilotRoutes(app: FastifyInstance) {
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
     const ap = await db.autopilot.findFirst({ where: { id, tenantId }, select: { id: true, name: true, status: true } });
     if (!ap) return reply.code(404).send({ error: 'NotFound' });
+    if (ap.status === 'paused' || ap.status === 'preparing') {
+      return reply.code(409).send({ error: 'Conflict', message: 'Возобновите автопилот перед повтором публикаций' });
+    }
 
     // Only retry genuinely failed items. Do NOT retry already published posts,
     // and do NOT bypass safety limits by blindly publishing skipped items.
@@ -843,8 +861,11 @@ export async function autopilotRoutes(app: FastifyInstance) {
       distributeItemId: z.string().uuid(),
     }).parse(req.params);
 
-    const ap = await db.autopilot.findFirst({ where: { id, tenantId }, select: { id: true, name: true } });
+    const ap = await db.autopilot.findFirst({ where: { id, tenantId }, select: { id: true, name: true, status: true } });
     if (!ap) return reply.code(404).send({ error: 'NotFound' });
+    if (ap.status === 'paused' || ap.status === 'preparing') {
+      return reply.code(409).send({ error: 'Conflict', message: 'Возобновите автопилот перед повтором публикации' });
+    }
 
     const item = await db.distributeItem.findFirst({
       where: { id: distributeItemId, distributeJob: { autopilotId: id } },

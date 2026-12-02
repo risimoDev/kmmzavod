@@ -295,10 +295,24 @@ export function createPublishWorker(deps: Deps): Worker {
       }
       if (existing.status !== 'pending' && existing.status !== 'scheduled') return;
 
+      const linkedDistItem = await db.distributeItem.findFirst({
+        where: { publishJobId },
+        select: { id: true, distributeJobId: true, distributeJob: { select: { status: true, autopilotId: true } } },
+      });
+      const autopilotId = linkedDistItem?.distributeJob.autopilotId ?? null;
+
       // Claim the job atomically: a duplicate run (stalled job, duplicate enqueue) that lost
       // the race must not proceed to a second post. findUnique above is only for diagnostics —
       // the claim below is the real gate against the check-then-act race.
       const claimed = await db.$transaction(async tx => {
+        if (autopilotId) {
+          // Serialize queue claims with preparation/pause updates to the same autopilot row.
+          const [autopilot] = await tx.$queryRaw<Array<{ status: string }>>`
+            SELECT status::text FROM autopilots WHERE id = ${autopilotId}::uuid FOR UPDATE
+          `;
+          if (!autopilot) return 'removed';
+          if (autopilot.status === 'paused' || autopilot.status === 'preparing') return 'held';
+        }
         const result = await tx.publishJob.updateMany({
           where: { id: publishJobId, status: existing.status, needsReview: false },
           data: { status: 'uploading' },
@@ -321,6 +335,14 @@ export function createPublishWorker(deps: Deps): Worker {
         await tx.publishJob.update({ where: { id: publishJobId }, data: { status: existing.status } });
         return 'limited';
       });
+      if (claimed === 'held') {
+        await job.moveToDelayed(Date.now() + DEVICE_BUSY_RETRY_MS, token);
+        throw new DelayedError();
+      }
+      if (claimed === 'removed') {
+        await finalizePublishFailure(db, publishJobId, 'Автопилот удалён');
+        return;
+      }
       if (claimed === 'limited') {
         await finalizePublishFailure(db, publishJobId, 'Дневной лимит публикаций аккаунта исчерпан');
         return;
@@ -341,11 +363,6 @@ export function createPublishWorker(deps: Deps): Worker {
       let publishNote: string | null = null;
 
       // Check early if linked distribution was cancelled before changing statuses
-      const linkedDistItem = await db.distributeItem.findFirst({
-        where: { publishJobId },
-        select: { id: true, distributeJobId: true, distributeJob: { select: { status: true, autopilotId: true } } },
-      });
-      const autopilotId = linkedDistItem?.distributeJob?.autopilotId ?? null;
       if (linkedDistItem?.distributeJob?.status === 'cancelled') {
         logger.info({ publishJobId, distributeJobId: linkedDistItem.distributeJobId }, 'Publish: distribution cancelled, aborting');
         await finalizePublishFailure(db, publishJobId, 'Distribution cancelled');

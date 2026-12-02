@@ -906,6 +906,8 @@ function AccountsTab() {
   const [editingAccount, setEditingAccount] = useState<FarmSocialAccount | null>(null);
   const [loggingInId, setLoggingInId] = useState<string | null>(null);
   const [savingCookiesId, setSavingCookiesId] = useState<string | null>(null);
+  const [warmupBusyId, setWarmupBusyId] = useState<string | null>(null);
+  const [warmupBulkBusy, setWarmupBulkBusy] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [actionToast, setActionToast] = useState<{ id: string; ok: boolean; message: string } | null>(null);
   const [importing, setImporting] = useState(false);
@@ -975,6 +977,50 @@ function AccountsTab() {
       setActionToast({ id: account.id, ok: false, message: `Ошибка: ${e.message || "Не удалось выполнить вход"}` });
     } finally {
       setLoggingInId(null);
+    }
+  };
+
+  const handleWarmupToggle = async (account: FarmSocialAccount) => {
+    const enabled = !account.warmupEnabled;
+    setWarmupBusyId(account.id);
+    try {
+      await accountFarmApi.setAccountWarmup(account.id, enabled);
+      setData((previous) => previous && ({
+        ...previous,
+        accounts: previous.accounts.map((item) => item.id === account.id ? { ...item, warmupEnabled: enabled } : item),
+      }));
+      setActionToast({ id: account.id, ok: true, message: enabled ? "Прогрев включён: плата сама заполнит профиль и просмотрит ленту" : "Прогрев выключен" });
+    } catch (err) {
+      setActionToast({ id: account.id, ok: false, message: err instanceof Error ? err.message : "Не удалось переключить прогрев" });
+    } finally {
+      setWarmupBusyId(null);
+    }
+  };
+
+  const handleWarmupRun = async (account: FarmSocialAccount) => {
+    setWarmupBusyId(account.id);
+    setActionToast({ id: account.id, ok: true, message: "Прогрев запущен на плате — это занимает несколько минут" });
+    try {
+      const res = await accountFarmApi.runAccountWarmup(account.id);
+      setActionToast({ id: account.id, ok: true, message: res.detail ?? "Прогрев выполнен" });
+      void load();
+    } catch (err) {
+      setActionToast({ id: account.id, ok: false, message: err instanceof Error ? err.message : "Прогрев не удался" });
+    } finally {
+      setWarmupBusyId(null);
+    }
+  };
+
+  const handleWarmupBulk = async (platform: "tiktok" | "instagram", enabled: boolean) => {
+    setWarmupBulkBusy(platform);
+    try {
+      const res = await accountFarmApi.bulkAccountWarmup(platform, enabled);
+      alert(enabled ? `Прогрев ${platform} включён на ${res.updated} аккаунтах` : `Прогрев ${platform} выключен на ${res.updated} аккаунтах`);
+      void load();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Не удалось переключить прогрев");
+    } finally {
+      setWarmupBulkBusy(null);
     }
   };
 
@@ -1059,7 +1105,18 @@ function AccountsTab() {
     <div className="space-y-4">
       <div className="flex justify-between items-center">
         <p className="text-xs text-text-tertiary">{data?.total ?? 0} accounts</p>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[11px] text-text-tertiary">прогрев:</span>
+          {(["instagram", "tiktok"] as const).map((platform) => (
+            <span key={platform} className="flex items-center gap-1">
+              <Badge variant="outline" className="text-2xs capitalize">{platform}</Badge>
+              <Button variant="outline" size="xs" loading={warmupBulkBusy === platform}
+                onClick={() => handleWarmupBulk(platform, true)}
+                title="Включить автоматический прогрев всем device-аккаунтам этой платформы">вкл</Button>
+              <Button variant="ghost" size="xs" disabled={warmupBulkBusy === platform}
+                onClick={() => handleWarmupBulk(platform, false)}>выкл</Button>
+            </span>
+          ))}
           <Button variant="outline" size="sm" onClick={() => setShowCreate(true)}>+ Добавить аккаунт</Button>
           <Button variant="primary" size="sm" onClick={() => setShowImport(true)}>Bulk Import</Button>
         </div>
@@ -1114,7 +1171,9 @@ function AccountsTab() {
                       <span className="text-text-secondary">✉ {a.deviceCredentials.email} {a.deviceCredentials.hasEmailPassword ? "(IMAP ✓)" : ""}</span>
                     )}
                     <span>{a.dailyPostCount} today</span>
-                    <span>warmup: {a.warmupStatus}</span>
+                    <span>warmup: {a.warmupStatus}{a.warmupCount ? ` · ${a.warmupCount}` : ""}</span>
+                    {a.warmupEnabled && <span className="text-success">прогрев вкл</span>}
+                    {a.lastWarmupAt && <span>прогрет {new Date(a.lastWarmupAt).toLocaleDateString()}</span>}
                   </div>
                   {a.deviceCredentials?.lastLoginError && (
                     <p className="text-[11px] text-danger mt-0.5">Ошибка входа: {a.deviceCredentials.lastLoginError}</p>
@@ -1133,6 +1192,28 @@ function AccountsTab() {
                   )}
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
+                  {a.authMethod === "device" && (
+                    <Button
+                      variant={a.warmupEnabled ? "primary" : "outline"}
+                      size="xs"
+                      loading={warmupBusyId === a.id}
+                      onClick={() => handleWarmupToggle(a)}
+                      title={a.warmupEnabled ? "Выключить автопрогрев" : "Включить автопрогрев: профиль заполнится сам, плата будет смотреть ленту и ставить лайки"}
+                    >
+                      {a.warmupEnabled ? "Прогрев ✓" : "Прогрев"}
+                    </Button>
+                  )}
+                  {a.authMethod === "device" && (
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      disabled={warmupBusyId !== null && warmupBusyId !== a.id}
+                      onClick={() => handleWarmupRun(a)}
+                      title="Прогреть прямо сейчас на привязанной плате"
+                    >
+                      Прогреть
+                    </Button>
+                  )}
                   {a.authMethod === "device" && (
                     <Button
                       variant="outline"

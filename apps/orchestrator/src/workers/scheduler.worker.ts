@@ -217,14 +217,15 @@ async function runWarmupTick(
     logger.info({ count: igAccounts.length }, 'Scheduler: warmup sessions enqueued');
   }
 
-  // 1b. Physical Phone Farm (authMethod=device): schedule daily smart view warmup
+  // 1b. Device accounts: full board warmup (profile autofill → feed → likes) runs on the
+  //     board itself, so only accounts whose toggle is on are scheduled. Manual runs bypass it.
   const deviceAccounts = await db.socialAccount.findMany({
     where: {
       isActive: true,
       authMethod: 'device',
+      warmupEnabled: true,
       deviceId: { not: null },
-      platform: { in: ['instagram', 'tiktok'] },
-      warmupStatus: { in: ['cold', 'warming'] },
+      platform: { in: ['tiktok', 'instagram'] },
       healthScore: { gte: 30 },
       OR: [
         { lastWarmupAt: null },
@@ -232,22 +233,22 @@ async function runWarmupTick(
       ],
     },
     select: { id: true, tenantId: true },
-    take: 200,
+    take: 300,
   });
 
   for (const acc of deviceAccounts) {
     const day = now.toISOString().slice(0, 10);
     await warmupQueue.add(
-      `warmup:device:${acc.id}`,
-      { socialAccountId: acc.id, tenantId: acc.tenantId },
+      `warmup:${acc.id}`,
+      { socialAccountId: acc.id, tenantId: acc.tenantId, mode: 'auto' },
       {
-        jobId: `warmup-device-${acc.id}-${day}`,
-        delay: Math.floor(Math.random() * 3 * 3600_000),
+        jobId: `warmup-${acc.id}-${day}`,
+        delay: Math.floor(Math.random() * 6 * 3600_000),
       },
     );
   }
   if (deviceAccounts.length > 0) {
-    logger.info({ count: deviceAccounts.length }, 'Scheduler: device farm warmup sessions enqueued');
+    logger.info({ count: deviceAccounts.length }, 'Scheduler: device warmup sessions enqueued');
   }
 
   // 2. TikTok private: no publisher warmup action exists (session comes from a

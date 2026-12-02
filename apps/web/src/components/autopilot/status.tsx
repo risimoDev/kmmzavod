@@ -5,6 +5,7 @@ const STATUS: Record<AutopilotStatus, { label: string; variant: Parameters<typeo
   draft: { label: "Черновик", variant: "default" },
   active: { label: "Работает", variant: "success", dot: true },
   paused: { label: "Пауза", variant: "warning" },
+  preparing: { label: "Подготовка аккаунтов", variant: "warning", dot: true },
   error: { label: "Остановлен", variant: "danger" },
 };
 

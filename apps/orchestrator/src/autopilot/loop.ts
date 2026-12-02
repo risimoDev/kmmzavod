@@ -26,6 +26,7 @@ import type { PrismaClient, Autopilot } from '@kmmzavod/db';
 import { logger as rootLogger } from '../logger';
 import { nextWallClock, startOfZonedDay } from '../lib/tz';
 import { journal, failBatch } from './journal';
+import { checkPreparation } from './preparation';
 import { deviceAgentService, DEVICE_AUTH_REQUIRED } from '../services/device-agent';
 
 const logger = rootLogger.child({ worker: 'autopilot-loop' });
@@ -57,8 +58,9 @@ const ITEM_COUNTED = ['pending', 'scheduled', 'publishing', 'published'] as cons
 
 export async function runAutopilotsTick(deps: AutopilotLoopDeps, now: Date): Promise<void> {
   const { db } = deps;
-  const active = await db.autopilot.findMany({ where: { status: 'active' } });
-  for (const ap of active) {
+  const autopilots = await db.autopilot.findMany({ where: { status: { in: ['active', 'preparing'] } } });
+  for (const ap of autopilots) {
+    if (ap.status !== 'active') continue;
     try {
       await tickOne(deps, ap, now);
     } catch (err: any) {
@@ -67,6 +69,8 @@ export async function runAutopilotsTick(deps: AutopilotLoopDeps, now: Date): Pro
       await db.autopilot.update({ where: { id: ap.id }, data: { lastError: msg } }).catch(() => {});
     }
   }
+  await checkPreparation(db, autopilots.filter((ap) => ap.status === 'preparing'), now, async (devices) =>
+    new Map(await mapLimit(devices, APPS_CHECK_CONCURRENCY, async (id) => [id, await cachedAppsCheck(id)] as const)));
 }
 
 async function tickOne(deps: AutopilotLoopDeps, ap: Autopilot, now: Date): Promise<void> {

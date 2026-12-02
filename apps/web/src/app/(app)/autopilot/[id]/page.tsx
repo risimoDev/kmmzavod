@@ -99,7 +99,10 @@ export default function AutopilotDetailPage() {
   const unconfirmedFailed = Math.max(liveProgress?.verificationPendingCount ?? 0, unconfirmedPosts.length - unconfirmedPublished);
   const verificationCount = unconfirmedPublished + unconfirmedFailed;
   const automaticChecks = unconfirmedPosts.filter((p) => p.verifyingAutomatically).length;
-  const retryableCount = posts.filter((p) => p.canRetry && !needsVerification(p)).length;
+  const preparing = ap.status === "preparing";
+  const publicationsHeld = preparing || ap.status === "paused";
+  const retryableCount = publicationsHeld ? 0 : posts.filter((p) => p.canRetry && !needsVerification(p)).length;
+  const preparation = ap.preparationReport;
   const basePublished = liveProgress?.publishedCount ?? posts.filter((p) => p.status === "published").length;
   const published = Math.max(0, basePublished - unconfirmedPublished);
   const publishingCount = liveProgress?.publishingCount ?? posts.filter((p) => p.status === "publishing").length;
@@ -179,6 +182,15 @@ export default function AutopilotDetailPage() {
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <AutopilotStatusBadge status={ap.status} />
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy !== null}
+              loading={busy === "preparation"}
+              onClick={() => act("preparation", () => preparing ? autopilotApi.pause(id) : autopilotApi.prepare(id))}
+            >
+              {preparing ? "Выключить подготовку" : "Подготовить аккаунты"}
+            </Button>
 
             {/* Быстрая кнопка перезапуска упавших публикаций в шапке */}
             {retryableCount > 0 && (
@@ -210,8 +222,8 @@ export default function AutopilotDetailPage() {
                   Пауза
                 </Button>
               </>
-            ) : (
-              <Button size="sm" variant="primary" loading={busy === "activate"} onClick={() => act("activate", () => autopilotApi.activate(id))}>
+            ) : !preparing && (
+              <Button size="sm" variant="primary" disabled={busy !== null} loading={busy === "activate"} onClick={() => act("activate", () => autopilotApi.activate(id))}>
                 {ap.status === "draft" ? "Запустить" : "Возобновить"}
               </Button>
             )}
@@ -223,6 +235,30 @@ export default function AutopilotDetailPage() {
       />
 
       <div className="flex-1 overflow-auto p-4 sm:p-6 space-y-5 animate-slide-up">
+        {preparing && (
+          <Card>
+            <CardContent className="space-y-2 p-4 text-sm">
+              <h2 className="font-semibold text-text-primary">Проверка аккаунтов и плат</h2>
+              <p className="text-text-secondary">Очередь этого автопилота на паузе. Публикации, которые воркер уже начал, могут завершиться.</p>
+              {!preparation?.checkedAt ? (
+                <p className="text-text-secondary">Ожидаем первую проверку планировщика.</p>
+              ) : (
+                <>
+                  <p className="text-text-secondary">Последняя проверка {new Date(preparation.checkedAt).toLocaleString("ru-RU")}. {preparation.accounts.filter((account) => !account.blockers.length).length} из {preparation.accounts.length} без замечаний.</p>
+                  {preparation.agentReachable === false && <p className="text-warning">Агент фермы недоступен.</p>}
+                  {preparation.accounts.length === 0 && <p className="text-text-secondary">В настройках автопилота пока нет подходящих аккаунтов TikTok или Instagram.</p>}
+                  <ul className="max-h-60 space-y-1 overflow-auto">
+                    {preparation.accounts.map((account) => (
+                      <li key={account.id} className="text-text-secondary">
+                        <span className="font-medium text-text-primary">@{account.accountName}</span> · {account.platform} · {account.blockers.join(" · ") || "Проверки пройдены"}
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+            </CardContent>
+          </Card>
+        )}
         {notice && (
           <p
             className={cn(
@@ -548,7 +584,7 @@ export default function AutopilotDetailPage() {
 
                               <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
                                 {/* Кнопка точечного перезапуска конкретного упавшего поста */}
-                                {p.canRetry && !isUnconfirmed && (
+                                {!publicationsHeld && p.canRetry && !isUnconfirmed && (
                                   <Button
                                     size="xs"
                                     variant="outline"
