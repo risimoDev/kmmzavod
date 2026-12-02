@@ -632,6 +632,11 @@ export const accountFarmApi = {
       method: 'POST', body: JSON.stringify({ platform, enabled }),
     }),
 
+  bulkAccountAnalytics: (platform: 'tiktok' | 'instagram', enabled: boolean) =>
+    apiFetch<{ updated: number; analyticsEnabled: boolean }>('/api/v1/farm/analytics/bulk', {
+      method: 'POST', body: JSON.stringify({ platform, enabled }),
+    }),
+
   runAccountWarmup: (id: string) =>
     apiFetch<{ ok: boolean; detail?: string; stats?: { videosWatched: number; likesGiven: number } }>(
       `/api/v1/farm/social-accounts/${id}/warmup`, { method: 'POST' }),

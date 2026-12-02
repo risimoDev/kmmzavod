@@ -30,6 +30,8 @@ import type {
   DistributeJobPayload,
   ShadowBanCheckPayload,
   AccountWarmupPayload,
+  AnalyticsCollectPayload,
+  AnalyticsAiPayload,
   EditorAnalyzeJobPayload,
   EditorRenderJobPayload,
   AutopilotProducePayload,
@@ -52,6 +54,8 @@ import { createEditorRenderWorker } from './workers/editor-render.worker';
 import { createDistributeWorker } from './workers/distribute.worker';
 import { createShadowBanWorker } from './workers/shadow-ban.worker';
 import { createAccountWarmupWorker } from './workers/account-warmup.worker';
+import { createAnalyticsCollectWorker } from './workers/analytics-collect.worker';
+import { createAnalyticsAiWorker } from './workers/analytics-ai.worker';
 import { createAutopilotProduceWorker } from './workers/autopilot-produce.worker';
 import { startPipeline } from './pipeline/coordinator';
 import { loadProxyConfig } from './lib/proxy';
@@ -116,6 +120,8 @@ async function main() {
   const distributeQueue = new Queue<DistributeJobPayload>(QUEUES['uniquify-distribute'].name, { connection, defaultJobOptions: QUEUES['uniquify-distribute'].defaultJobOptions });
   const shadowBanCheckQueue = new Queue<ShadowBanCheckPayload>(QUEUES['shadow-ban-check'].name, { connection, defaultJobOptions: QUEUES['shadow-ban-check'].defaultJobOptions });
   const accountWarmupQueue = new Queue<AccountWarmupPayload>(QUEUES['account-warmup'].name, { connection, defaultJobOptions: QUEUES['account-warmup'].defaultJobOptions });
+  const analyticsCollectQueue = new Queue<AnalyticsCollectPayload>(QUEUES['analytics-collect'].name, { connection, defaultJobOptions: QUEUES['analytics-collect'].defaultJobOptions });
+  const analyticsAiQueue = new Queue<AnalyticsAiPayload>(QUEUES['analytics-ai'].name, { connection, defaultJobOptions: QUEUES['analytics-ai'].defaultJobOptions });
   const editorAnalyzeQueue = new Queue<EditorAnalyzeJobPayload>(QUEUES['editor-analyze'].name, { connection, defaultJobOptions: QUEUES['editor-analyze'].defaultJobOptions });
   const editorRenderQueue = new Queue<EditorRenderJobPayload>(QUEUES['editor-render'].name, { connection, defaultJobOptions: QUEUES['editor-render'].defaultJobOptions });
   const autopilotProduceQueue = new Queue<AutopilotProducePayload>(QUEUES['autopilot-produce'].name, { connection, defaultJobOptions: QUEUES['autopilot-produce'].defaultJobOptions });
@@ -190,6 +196,8 @@ async function main() {
     db,
     pipelineQueue,
     warmupQueue: accountWarmupQueue,
+    analyticsCollectQueue,
+    analyticsAiQueue,
     distributeQueue,
     publishQueue,
     autopilot: {
@@ -246,6 +254,10 @@ async function main() {
     db,
     connection,
   });
+
+  // Метрики аккаунтов и ИИ-разбор (ставятся планировщиком и из панели аналитики)
+  const analyticsCollectWorker = createAnalyticsCollectWorker({ db, connection });
+  const analyticsAiWorker = createAnalyticsAiWorker({ db, connection });
 
   // Register repeatable scheduler tick (every 60s)
   await schedulerQueue.upsertJobScheduler(
@@ -376,6 +388,8 @@ async function main() {
     distributeWorker,
     shadowBanWorker,
     accountWarmupWorker,
+    analyticsCollectWorker,
+    analyticsAiWorker,
   ];
 
   // Логируем активные воркеры
@@ -482,6 +496,8 @@ async function main() {
       distributeQueue.close(),
       shadowBanCheckQueue.close(),
       accountWarmupQueue.close(),
+      analyticsCollectQueue.close(),
+      analyticsAiQueue.close(),
       editorAnalyzeQueue.close(),
       editorRenderQueue.close(),
       autopilotProduceQueue.close(),

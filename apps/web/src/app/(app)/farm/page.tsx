@@ -908,6 +908,7 @@ function AccountsTab() {
   const [savingCookiesId, setSavingCookiesId] = useState<string | null>(null);
   const [warmupBusyId, setWarmupBusyId] = useState<string | null>(null);
   const [warmupBulkBusy, setWarmupBulkBusy] = useState<string | null>(null);
+  const [analyticsBulkBusy, setAnalyticsBulkBusy] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [actionToast, setActionToast] = useState<{ id: string; ok: boolean; message: string } | null>(null);
   const [importing, setImporting] = useState(false);
@@ -1024,6 +1025,19 @@ function AccountsTab() {
     }
   };
 
+  const handleAnalyticsBulk = async (platform: "tiktok" | "instagram", enabled: boolean) => {
+    setAnalyticsBulkBusy(platform);
+    try {
+      const res = await accountFarmApi.bulkAccountAnalytics(platform, enabled);
+      alert(enabled ? `Сбор метрик ${platform} включён на ${res.updated} аккаунтах` : `Сбор метрик ${platform} выключен на ${res.updated} аккаунтах`);
+      void load();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Не удалось переключить сбор метрик");
+    } finally {
+      setAnalyticsBulkBusy(null);
+    }
+  };
+
   /** `a=1; b=2` (or a `Cookie:` line) → object the API expects. */
   const parseCookieInput = (raw: string): Record<string, string> => {
     const out: Record<string, string> = {};
@@ -1115,6 +1129,17 @@ function AccountsTab() {
                 title="Включить автоматический прогрев всем device-аккаунтам этой платформы">вкл</Button>
               <Button variant="ghost" size="xs" disabled={warmupBulkBusy === platform}
                 onClick={() => handleWarmupBulk(platform, false)}>выкл</Button>
+            </span>
+          ))}
+          <span className="text-[11px] text-text-tertiary">метрики:</span>
+          {(["instagram", "tiktok"] as const).map((platform) => (
+            <span key={platform} className="flex items-center gap-1">
+              <Badge variant="outline" className="text-2xs capitalize">{platform}</Badge>
+              <Button variant="outline" size="xs" loading={analyticsBulkBusy === platform}
+                onClick={() => handleAnalyticsBulk(platform, true)}
+                title="Включить сбор метрик статистики всем device-аккаунтам этой платформы">вкл</Button>
+              <Button variant="ghost" size="xs" disabled={analyticsBulkBusy === platform}
+                onClick={() => handleAnalyticsBulk(platform, false)}>выкл</Button>
             </span>
           ))}
           <Button variant="outline" size="sm" onClick={() => setShowCreate(true)}>+ Добавить аккаунт</Button>

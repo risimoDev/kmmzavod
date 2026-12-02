@@ -3,10 +3,11 @@
 import { useEffect, useState, type FormEvent } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import Link from "next/link";
-import { BarChart3, Eye, Film, RefreshCw, Users } from "lucide-react";
+import { BarChart3, Bot, Eye, Film, RefreshCw, Users } from "lucide-react";
 import { TopBar } from "@/components/layout/AppShell";
 import { Badge, Button, LoadingSpinner } from "@/components/ui/primitives";
 import { apiFetch } from "@/lib/api";
+import { AccountMetrics } from "@/components/analytics/account-metrics";
 
 const platforms = {
   instagram: "Instagram",
@@ -178,6 +179,7 @@ export default function AnalyticsPage() {
   const [sort, setSort] = useState("recent");
   const [page, setPage] = useState(1);
   const [collecting, setCollecting] = useState<string>();
+  const [aiBusy, setAiBusy] = useState(false);
   const [editing, setEditing] = useState<Post>();
 
   useEffect(() => {
@@ -232,11 +234,25 @@ export default function AnalyticsPage() {
 
   return (
     <>
-      <TopBar title="Аналитика аккаунтов" actions={
+      <TopBar title="Аналитика аккаунтов" actions={<>
+        <Button variant="outline" size="sm" loading={aiBusy} icon={<Bot size={14} />} disabled={!!accountId} onClick={async () => {
+          setAiBusy(true);
+          setNotice(undefined);
+          try {
+            await apiFetch<void>("/api/v1/analytics/ai", { method: "POST", body: JSON.stringify({ periodDays: 14 }) });
+            setNotice({ text: "ИИ-разбор портфеля поставлен в очередь" });
+          } catch (e) {
+            setNotice({ text: (e as Error).message, error: true });
+          } finally {
+            setAiBusy(false);
+          }
+        }}>
+          ИИ-разбор фермы
+        </Button>
         <Button variant="outline" size="sm" loading={loading} icon={<RefreshCw size={14} />} onClick={() => setRefresh((n) => n + 1)}>
           Обновить
         </Button>
-      } />
+      </>} />
       <main className="min-w-0 flex-1 space-y-5 p-4 sm:p-6" aria-busy={loading}>
         <div className="grid gap-3 sm:grid-cols-3">
           <label className="grid gap-1.5 text-xs font-medium text-text-secondary">
@@ -341,6 +357,8 @@ export default function AnalyticsPage() {
               </ul>}
             </> : <p className="text-sm text-text-secondary">{selected.canCollect ? "Нажмите «Собрать с телефона», чтобы получить снимок профиля." : "Снимок профиля пока недоступен."}</p>}
           </section>}
+
+          {selected && <AccountMetrics key={selected.id} accountId={selected.id} canEdit={data.canEdit} onNotify={(text, error) => setNotice({ text, error })} />}
 
           <section className={cardClass} aria-labelledby="posts-title">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3.5">

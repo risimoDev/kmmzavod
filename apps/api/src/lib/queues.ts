@@ -80,6 +80,16 @@ export const accountWarmupQueue = new Queue(QUEUE_DEFS.ACCOUNT_WARMUP.name, {
   defaultJobOptions: QUEUE_DEFS.ACCOUNT_WARMUP.defaultJobOptions,
 });
 
+export const analyticsCollectQueue = new Queue(QUEUE_DEFS.ANALYTICS_COLLECT.name, {
+  connection,
+  defaultJobOptions: QUEUE_DEFS.ANALYTICS_COLLECT.defaultJobOptions,
+});
+
+export const analyticsAiQueue = new Queue(QUEUE_DEFS.ANALYTICS_AI.name, {
+  connection,
+  defaultJobOptions: QUEUE_DEFS.ANALYTICS_AI.defaultJobOptions,
+});
+
 export const shadowBanQueue = new Queue(QUEUE_DEFS.SHADOW_BAN_CHECK.name, {
   connection,
   defaultJobOptions: QUEUE_DEFS.SHADOW_BAN_CHECK.defaultJobOptions,
@@ -109,5 +119,7 @@ export const ALL_QUEUES = {
   'editor-render':     editorRenderQueue,
   'account-warmup':    accountWarmupQueue,
   'shadow-ban-check':  shadowBanQueue,
+  'analytics-collect': analyticsCollectQueue,
+  'analytics-ai':      analyticsAiQueue,
   'autopilot-produce': autopilotProduceQueue,
 } as const;

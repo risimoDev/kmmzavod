@@ -281,6 +281,24 @@ export const deviceAgentService = {
     );
   },
 
+  /** Обзор метрик аккаунта с экрана статистики приложения. */
+  async collectAnalytics(opts: { deviceId: string; platform: 'instagram' | 'tiktok'; username: string }): Promise<{
+    ok: boolean; detail?: string; metrics?: Record<string, number>; pages?: number; raw?: string[];
+  }> {
+    return requestWithFallback((base) =>
+      agentClient.post(`${base}/device/stats/analytics`, opts, { timeout: 4 * 60_000 }),
+    );
+  },
+
+  /** Метрики верхних роликов сетки профиля (дорого по времени — не больше шести). */
+  async collectPostMetrics(opts: { deviceId: string; platform: 'instagram' | 'tiktok'; username: string; limit?: number }): Promise<{
+    ok: boolean; detail?: string; posts: Array<{ position: number; metrics: Record<string, number> }>;
+  }> {
+    return requestWithFallback((base) =>
+      agentClient.post(`${base}/device/stats/post-metrics`, opts, { timeout: 7 * 60_000 }),
+    );
+  },
+
   async listDevices(): Promise<{
     ok: boolean;
     raw?: Array<{ serial: string; state: string }>;

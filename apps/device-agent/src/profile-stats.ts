@@ -61,7 +61,7 @@ export function parseCount(raw: string | null | undefined): number | null {
 
 // ── Minimal uiautomator XML tree ──────────────────────────────────────────────
 
-interface UiNode {
+export interface UiNode {
   text: string;
   desc: string;
   resId: string;

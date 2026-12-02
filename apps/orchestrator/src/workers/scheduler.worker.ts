@@ -17,6 +17,8 @@ import {
   type SchedulerTickPayload,
   type PipelineJobPayload,
   type AccountWarmupPayload,
+  type AnalyticsCollectPayload,
+  type AnalyticsAiPayload,
   type DistributeJobPayload,
   type PublishJobPayload,
 } from '@kmmzavod/queue';
@@ -33,6 +35,8 @@ interface Deps {
   db: PrismaClient;
   pipelineQueue: Queue<PipelineJobPayload>;
   warmupQueue?: Queue<AccountWarmupPayload>;
+  analyticsCollectQueue?: Queue<AnalyticsCollectPayload>;
+  analyticsAiQueue?: Queue<AnalyticsAiPayload>;
   distributeQueue?: Queue<DistributeJobPayload>;
   publishQueue: Queue<PublishJobPayload>;
   /** Autopilot loop (montage → uniquify → phone farm); omitted → disabled. */
@@ -50,7 +54,7 @@ function resolveEditStyle(editStyle: string): string {
 }
 
 export function createSchedulerWorker(deps: Deps): Worker {
-  const { db, pipelineQueue, warmupQueue, distributeQueue, autopilot, connection } = deps;
+  const { db, pipelineQueue, warmupQueue, distributeQueue, analyticsCollectQueue, analyticsAiQueue, autopilot, connection } = deps;
 
   return new Worker<SchedulerTickPayload>(
     QUEUES['scheduler'].name,
@@ -63,6 +67,15 @@ export function createSchedulerWorker(deps: Deps): Worker {
           await runWarmupTick(db, warmupQueue, now);
         } catch (err: any) {
           logger.error({ err: err.message }, 'Scheduler: warmup tick failed');
+        }
+      }
+
+      // ── Метрики аккаунтов и ИИ-разбор ─────────────────────────────────────
+      if (analyticsCollectQueue && analyticsAiQueue) {
+        try {
+          await runAnalyticsTick(db, analyticsCollectQueue, analyticsAiQueue, now);
+        } catch (err: any) {
+          logger.error({ err: err.message }, 'Scheduler: analytics tick failed');
         }
       }
 
@@ -278,6 +291,68 @@ async function runWarmupTick(
   if (tkWarming.count > 0 || tkWarm.count > 0) {
     logger.info({ toWarming: tkWarming.count, toWarm: tkWarm.count }, 'Scheduler: TikTok accounts promoted by age');
   }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Analytics — метрики со экранов статистики и суточный ИИ-разбор
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Не чаще раза в 6 часов на аккаунт: экраны статистики живут с суточной задержкой. */
+const ANALYTICS_INTERVAL_MS = 6 * 3600_000;
+
+async function runAnalyticsTick(
+  db: PrismaClient,
+  collectQueue: Queue<AnalyticsCollectPayload>,
+  aiQueue: Queue<AnalyticsAiPayload>,
+  now: Date,
+): Promise<void> {
+  // 1. Сбор метрик: только аккаунты с включённым тумблером и живой платой.
+  const accounts = await db.socialAccount.findMany({
+    where: {
+      isActive: true, authMethod: 'device', deletedAt: null,
+      analyticsEnabled: true, deviceId: { not: null },
+      platform: { in: ['instagram', 'tiktok'] },
+      healthScore: { gte: 30 },
+      OR: [{ analyticsAt: null }, { analyticsAt: { lt: new Date(now.getTime() - ANALYTICS_INTERVAL_MS) } }],
+    },
+    select: { id: true, tenantId: true, lastPostAt: true },
+    take: 200,
+  });
+
+  const slot = now.toISOString().slice(0, 13).replace(/[-:T]/g, '');
+  for (const acc of accounts) {
+    // Раз в сутки (в утренние слоты) дополнительно снимаем метрики роликов — это дольше.
+    const recentPost = acc.lastPostAt && now.getTime() - acc.lastPostAt.getTime() < 7 * 86_400_000;
+    const scope = recentPost && (now.getUTCHours() === 3 || now.getUTCHours() === 15) ? 'posts' : 'account';
+    await collectQueue.add(
+      `analytics:${acc.id}`,
+      { socialAccountId: acc.id, tenantId: acc.tenantId, scope },
+      {
+        jobId: `analytics-${acc.id}-${slot}`,
+        delay: Math.floor(Math.random() * 20 * 60_000),
+      },
+    );
+  }
+  if (accounts.length > 0) logger.info({ count: accounts.length }, 'Scheduler: analytics jobs enqueued');
+
+  // 2. ИИ-разбор портфеля: раз в сутки на организацию, после первых сборов.
+  if (now.getUTCHours() < 5) return;
+  const day = now.toISOString().slice(0, 10);
+  const since = new Date(now.getTime() - 2 * 86_400_000);
+  const tenants = await db.accountMetric.groupBy({
+    by: ['tenantId'],
+    where: { collectedAt: { gte: since } },
+    _count: { _all: true },
+  });
+  for (const row of tenants) {
+    if (row._count._all < 1) continue;
+    await aiQueue.add(
+      `analytics-ai:${row.tenantId}`,
+      { tenantId: row.tenantId, periodDays: 14 },
+      { jobId: `analytics-ai-${row.tenantId}-${day}` },
+    );
+  }
+  if (tenants.length > 0) logger.info({ tenants: tenants.length }, 'Scheduler: AI insight jobs enqueued');
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

@@ -16,6 +16,7 @@ import { PackageResolver } from './package-resolver';
 import { confirmedAuthenticatorChallenge, confirmedLoggedOut, resetTikTokModSettings, runDeviceAccountLogin, submitVerificationCodeOnDevice } from './account-login';
 import { applyDeviceCookies } from './account-cookies';
 import { runDeviceWarmup } from './account-warmup';
+import { collectAccountAnalytics, collectPostMetrics } from './analytics-scrape';
 import { dumpScreen } from './ui-automation';
 import { testImapConnection, pollVerificationCode } from './imap-client';
 import { deviceMutex } from './lib/device-mutex';
@@ -813,6 +814,59 @@ const warmupHandler = async (req: any, reply: any) => {
 };
 
 app.post('/device/account/warmup', warmupHandler);
+// ── Metrics from in-app analytics screens (Instagram Insights / TikTok Аналитика) ──
+
+const AnalyticsBody = z.object({
+  deviceId: z.string().min(1),
+  platform: z.enum(['tiktok', 'instagram']),
+  username: z.string().min(1).max(120),
+  checkIpFirst: z.boolean().default(true),
+});
+
+const PostMetricsBody = AnalyticsBody.extend({ limit: z.number().int().min(1).max(6).optional() });
+
+function analyticsHandler<T extends { deviceId: string; checkIpFirst: boolean }>(
+  run: (body: T) => Promise<unknown>,
+) {
+  return async (req: any, reply: any) => {
+    const body = req.body as T;
+    let unlock: (() => void) | undefined;
+    let release: (() => void) | undefined;
+    try {
+      unlock = await deviceMutex.acquire(body.deviceId, DEVICE_WAIT_MS);
+      if (body.checkIpFirst) {
+        const guard = await proxyManager.preflight(body.deviceId);
+        if (!guard.ok) {
+          reply.code(502);
+          return { ok: false, detail: `${guard.detail}. Сбор метрик отменён, чтобы не светить аккаунт.` };
+        }
+      }
+      release = await proxyManager.acquireTaskLease(body.deviceId);
+      return await run(body);
+    } catch (err) {
+      logger.error({ err }, 'device-agent: analytics collection failed');
+      reply.code(502);
+      return { ok: false, detail: err instanceof Error ? err.message : String(err) };
+    } finally {
+      release?.();
+      unlock?.();
+    }
+  };
+}
+
+const analyticsRoute = (path: string, schema: typeof AnalyticsBody, run: (b: z.infer<typeof AnalyticsBody>) => Promise<unknown>) => {
+  const handler = analyticsHandler<z.infer<typeof AnalyticsBody>>(async (body) => {
+    const parsed = schema.safeParse(body);
+    if (!parsed.success) throw new Error(parsed.error.issues[0]?.message ?? 'неверное тело запроса');
+    return run(parsed.data);
+  });
+  app.post(path, handler);
+};
+
+analyticsRoute('/device/stats/analytics', AnalyticsBody, (body) => collectAccountAnalytics(body, adb, logger));
+analyticsRoute('/device/stats/post-metrics', PostMetricsBody, (body) => collectPostMetrics(body, adb, logger));
+
+
 app.post('/account/warmup', warmupHandler);
 
 const TestEmailBody = z.object({

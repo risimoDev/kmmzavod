@@ -145,6 +145,27 @@ export const QUEUE_DEFS = {
     },
     concurrency: 1, // warmup is anti-ban pacing — never hammer accounts in parallel
   },
+  ANALYTICS_COLLECT: {
+    name: 'analytics-collect',
+    defaultJobOptions: {
+      attempts: 2,
+      backoff: { type: 'fixed' as const, delay: 120000 },
+      // Сутки: снапшот аккаунта обновляется раз в сутки, отчёт не нужен после.
+      removeOnComplete: { age: 3 * 86400 },
+      removeOnFail: { age: 3 * 86400 },
+    },
+    concurrency: 2, // сбор идёт по разным платам параллельно
+  },
+  ANALYTICS_AI: {
+    name: 'analytics-ai',
+    defaultJobOptions: {
+      attempts: 2,
+      backoff: { type: 'fixed' as const, delay: 120000 },
+      removeOnComplete: { age: 7 * 86400, count: 200 },
+      removeOnFail: { age: 7 * 86400, count: 200 },
+    },
+    concurrency: 1,
+  },
   SHADOW_BAN_CHECK: {
     name: 'shadow-ban-check',
     defaultJobOptions: {
@@ -368,6 +389,22 @@ export interface AccountWarmupPayload {
   mode?: 'auto' | 'manual';
 }
 
+export interface AnalyticsCollectPayload {
+  socialAccountId: string;
+  tenantId: string;
+  /** `posts` дополнительно снимает метрики верхних роликов (дороже по времени). */
+  scope?: 'account' | 'posts';
+  /** `manual` собирает даже при выключенном тумблере. */
+  mode?: 'auto' | 'manual';
+}
+
+export interface AnalyticsAiPayload {
+  tenantId: string;
+  /** Без аккаунта — разбор всего портфеля. */
+  socialAccountId?: string;
+  periodDays?: number;
+}
+
 export interface ShadowBanCheckPayload {
   publishJobId: string;
   socialAccountId: string;
@@ -454,6 +491,8 @@ export const QUEUES: Record<string, QueueEntry> = {
   'uniquify-distribute': flatten(QUEUE_DEFS.UNIQUIFY_DISTRIBUTE),
   'shadow-ban-check':    flatten(QUEUE_DEFS.SHADOW_BAN_CHECK),
   'account-warmup':      flatten(QUEUE_DEFS.ACCOUNT_WARMUP),
+  'analytics-collect':   flatten(QUEUE_DEFS.ANALYTICS_COLLECT),
+  'analytics-ai':        flatten(QUEUE_DEFS.ANALYTICS_AI),
   'editor-analyze':      flatten(QUEUE_DEFS.EDITOR_ANALYZE),
   'editor-render':       flatten(QUEUE_DEFS.EDITOR_RENDER),
   'autopilot-produce':   flatten(QUEUE_DEFS.AUTOPILOT_PRODUCE),

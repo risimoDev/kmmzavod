@@ -1146,6 +1146,20 @@ export async function accountFarmRoutes(app: FastifyInstance) {
     return reply.send({ updated: result.count, warmupEnabled: body.enabled });
   });
 
+  app.post('/farm/analytics/bulk', async (request, reply) => {
+    const { tenantId } = request.user;
+    const body = WarmupBulkBody.parse(request.body);
+    const result = await db.socialAccount.updateMany({
+      where: {
+        tenantId, deletedAt: null, isActive: true,
+        authMethod: 'device', platform: body.platform, deviceId: { not: null },
+      },
+      data: { analyticsEnabled: body.enabled },
+    });
+    logger.info({ tenantId, platform: body.platform, enabled: body.enabled, count: result.count }, 'Analytics bulk toggled');
+    return reply.send({ updated: result.count, analyticsEnabled: body.enabled });
+  });
+
   app.post('/social-accounts/:id/warmup', async (request, reply) => {
     const { tenantId } = request.user;
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);

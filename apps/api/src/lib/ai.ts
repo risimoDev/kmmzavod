@@ -6,7 +6,7 @@
  * AI_PROXY_URL proxy when one is configured.
  */
 import {
-  LlmChain, DEFAULT_OPENROUTER_MODELS, DEFAULT_GPTUNNEL_MODEL, DEFAULT_FISH_MODELS,
+  LlmChain, DEFAULT_OPENROUTER_MODELS, DEFAULT_CLAUDEHUB_MODELS, DEFAULT_GPTUNNEL_MODEL, DEFAULT_FISH_MODELS,
   observePace, type FishConfig, type PaceTable,
 } from '@kmmzavod/ai';
 import { db } from './db';
@@ -14,7 +14,8 @@ import { config } from '../config';
 import { proxyFetch } from './proxy';
 
 const KEYS = [
-  'OPENROUTER_API_KEY', 'OPENROUTER_MODELS', 'GPTUNNEL_API_KEY', 'GPTUNNEL_TEXT_MODEL',
+  'OPENROUTER_API_KEY', 'OPENROUTER_MODELS', 'CLAUDEHUB_API_KEY', 'CLAUDEHUB_MODELS',
+  'GPTUNNEL_API_KEY', 'GPTUNNEL_TEXT_MODEL',
   'FISH_AUDIO_API_KEY', 'FISH_AUDIO_MODELS',
 ] as const;
 
@@ -41,6 +42,13 @@ export async function getLlm(): Promise<LlmChain> {
       baseUrl: config.OPENROUTER_BASE_URL,
       apiKey: realKey(s.OPENROUTER_API_KEY ?? config.OPENROUTER_API_KEY),
       models: list(s.OPENROUTER_MODELS, DEFAULT_OPENROUTER_MODELS),
+    },
+    {
+      name: 'claudehub',
+      baseUrl: config.CLAUDEHUB_BASE_URL,
+      apiKey: realKey(s.CLAUDEHUB_API_KEY ?? config.CLAUDEHUB_API_KEY),
+      models: list(s.CLAUDEHUB_MODELS, DEFAULT_CLAUDEHUB_MODELS),
+      jsonMode: true,
     },
     {
       name: 'gptunnel',

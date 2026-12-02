@@ -886,6 +886,9 @@ model SocialAccount {
   shadowBanCheckedAt DateTime?      @map("shadow_ban_checked_at")
   followers          Int?
   statsAt            DateTime?      @map("stats_at")
+  // Плановый сбор метрик с экранов статистики приложения (нужен проектный/бизнес-аккаунт).
+  analyticsEnabled   Boolean        @default(false) @map("analytics_enabled")
+  analyticsAt        DateTime?      @map("analytics_at")
   lastError          String?        @map("last_error")
   // ── Core fields ────────────────────────────────────────────────────
   isActive           Boolean        @default(true) @map("is_active")
@@ -899,6 +902,8 @@ model SocialAccount {
   publishJobs     PublishJob[]
   distributeItems DistributeItem[]
   postMetrics     PostMetric[]
+  accountMetrics  AccountMetric[]
+  aiInsights      AiInsight[]
 
   @@unique([tenantId, platform, accountName])
   @@index([tenantId])
@@ -1668,6 +1673,16 @@ model PostMetric {
   views           Int?
   likes           Int?
   comments        Int?
+  // Качество просмотра — только с экранов статистики приложения (device).
+  avgWatchMs      Int?     @map("avg_watch_ms")
+  completionPct   Float?   @map("completion_pct")
+  replays         Int?
+  shares          Int?
+  saves           Int?
+  reach           Int?
+  impressions     Int?
+  profileVisits   Int?     @map("profile_visits")
+  follows         Int?
   source          String // device | manual | api
   position        Int? // индекс плитки в сетке профиля (device)
   raw             Json     @default("{}")
@@ -1678,4 +1693,60 @@ model PostMetric {
   @@index([publishJobId, collectedAt])
   @@index([socialAccountId, collectedAt])
   @@map("post_metrics")
+}
+
+/// Суточный срез метрик аккаунта с экранов статистики приложения.
+/// Одна строка в сутки на аккаунт (`@@unique`), повторный сбор обновляет её.
+model AccountMetric {
+  id              String   @id @default(uuid()) @db.Uuid
+  tenantId        String   @map("tenant_id") @db.Uuid
+  socialAccountId String   @map("social_account_id") @db.Uuid
+  collectedAt     DateTime @default(now()) @map("collected_at")
+  day             DateTime @db.Date
+  followers       Int?
+  profileVisits   Int?     @map("profile_visits")
+  follows         Int?
+  views           Int?
+  reach           Int?
+  impressions     Int?
+  avgWatchMs      Int?     @map("avg_watch_ms")
+  completionPct   Float?   @map("completion_pct")
+  replays         Int?
+  shares          Int?
+  saves           Int?
+  likes           Int?
+  comments        Int?
+  source          String   @default("device")
+  raw             Json     @default("{}")
+
+  socialAccount SocialAccount @relation(fields: [socialAccountId], references: [id], onDelete: Cascade)
+
+  @@unique([socialAccountId, day])
+  @@index([tenantId, day])
+  @@index([socialAccountId, collectedAt])
+  @@map("account_metrics")
+}
+
+/// Отчёт ИИ-аналитика: сводка, находки, действия и агрегаты, на которых он построен.
+model AiInsight {
+  id              String   @id @default(uuid()) @db.Uuid
+  tenantId        String   @map("tenant_id") @db.Uuid
+  socialAccountId String?  @map("social_account_id") @db.Uuid
+  scope           String // account | portfolio
+  periodDays      Int      @default(14) @map("period_days")
+  status          String   @default("ready") // ready | failed
+  provider        String?
+  model           String?
+  summary         String
+  findings        Json     @default("[]")
+  actions         Json     @default("[]")
+  metrics         Json     @default("{}")
+  error           String?
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  socialAccount SocialAccount? @relation(fields: [socialAccountId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, createdAt])
+  @@index([socialAccountId, createdAt])
+  @@map("ai_insights")
 }
