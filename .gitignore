@@ -33,3 +33,4 @@ apps/device-agent/debug-reports/
 apps/device-agent/devices-proxy-state.*.json
 *.tsbuildinfo
 backups/
+.deploy-disk.lock

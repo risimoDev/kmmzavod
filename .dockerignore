@@ -3,6 +3,7 @@
 backups
 .deploy-backups
 .deploy-release.*
+.deploy-disk.lock
 **/devices-proxy-state*.json
 **/vps-proxies*.txt
 **/vps-list.txt

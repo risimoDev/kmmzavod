@@ -84,6 +84,11 @@ done
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
+# Serialize release work with scripts/vps-disk.sh --apply.
+command -v flock >/dev/null || error "Нужен flock из util-linux"
+exec 9<>.deploy-disk.lock
+flock -n 9 || error "Уже идёт деплой или очистка диска"
+
 # ── Время начала ─────────────────────────────────────────────────────────────
 START_TIME=$(date +%s)
 DEPLOY_DATE=$(date '+%Y-%m-%d %H:%M:%S')
