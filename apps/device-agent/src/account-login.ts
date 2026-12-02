@@ -2,7 +2,8 @@ import type { Logger } from 'pino';
 import type { AdbClient } from './adb-client';
 import type { PackageResolver } from './package-resolver';
 import { profileMatchesUsername } from './profile-stats';
-import { pollVerificationCode, isMicrosoftImap, type ImapConfig } from './imap-client';
+import * as imapClient from './imap-client';
+import { isMicrosoftImap, type ImapConfig } from './imap-client';
 import { authenticatorCode } from './totp';
 import { suggestLoginAction, type LoginAction } from './ai-account-login';
 import { byLabel, clickTarget, dumpScreen, editTexts, isVisible, label, sleep, tapEl, type UiScreen, type UiEl } from './ui-automation';
@@ -36,21 +37,28 @@ const LOGIN_TITLE = /^(?:log in(?: to (?:your account|tiktok|instagram))?|sign i
 const LOGIN_SUBMIT = /^(?:log in|sign in|continue|next|войти|войти в аккаунт|далее|продолжить)$/i;
 const LOGIN_METHOD = /^(?:use phone\s*\/\s*email\s*\/\s*username|use phone or email|email\s*\/\s*username|email or username|телефон\s*\/\s*почта\s*\/\s*имя пользователя|почта\s*\/\s*имя пользователя|войти через пароль|log in with password)$/i;
 const PASSWORD_METHOD = /^(?:use password(?: instead)?|log in with password|sign in with password|войти с паролем|войти через пароль|использовать пароль)$/i;
-const OTHER_OPTIONS = /^(?:try another way|use another method|other (?:login|verification) (?:options|methods)|попробовать другой способ|другие способы (?:входа|подтверждения))$/i;
-const VERIFY_METHOD = /verification method|verify your identity|способ подтверждения|подтвердите личность/i;
+const OTHER_OPTIONS = /^(?:try another way|use another method|other (?:login|verification) (?:options|methods)|попробовать другой способ|выбрать другой способ|другие способы(?: входа| подтверждения)?)$/i;
+const MORE_OPTIONS = /^(?:more options|see (?:other|more) options|другие варианты|ещ[ёе] варианты)$/i;
+const VERIFY_METHOD = /verification method|verify your identity|choose (?:another|a) way|(?:choose|select) how|how (?:do|would) you want to (?:get|receive)|способ подтверждения|подтвердите личность|выберите способ/i;
 const SIGN_UP = /^(sign up(?: for tiktok)?|log in or sign up|create new account|регистрация|зарегистрироваться|создать аккаунт)$/i;
 const PASSWORD = /password|пароль/i;
 const USERNAME = /username|user_name|email|login|identifier|имя пользователя|электронная почта|логин|^почта$/i;
 const CODE_FIELD = /code|код|pin|otp|security|verification/i;
-const CODE_SCREEN = /enter (?:the |your )?(?:6.digit |security |verification |confirmation )?code|check your (?:email|inbox)|введите (?:проверочный |шестизначный )?код|код подтверждения|проверьте почту/i;
-const AUTHENTICATOR = /authentication app|authenticator app|приложени[ея].{0,25}аутентификатор/i;
-const EMAIL_CHALLENGE = /check your (?:email|inbox)|(?:sent|send).{0,45}(?:email|@)|код.{0,30}(?:отправлен|электронную почту)|проверьте почту/i;
+const CODE_SCREEN = /enter (?:the |your |a )?(?:(?:6|six)[ ‐‑–-]digit )?(?:security |verification |confirmation |login )?code|check your (?:email|inbox)|введите (?:проверочный |шестизначный |6[ ‐‑–-]значный )?код|код (?:подтверждения|безопасности)|проверьте (?:электронную )?почту/i;
+const AUTHENTICATOR = /authentication app|authenticator app|(?:google|microsoft) authenticator|приложени[ея].{0,25}аутентификатор|приложени[ея] для аутентификации/i;
+const AUTHENTICATOR_METHOD = /^(?:(?:use )?authenticat(?:ion|or) app|приложение[-‑– ]аутентификатор|приложение для аутентификации)(?:[ .,(].*)?$/i;
+const EMAIL_CHALLENGE = /check your (?:email|inbox)|(?:sent|send).{0,45}(?:email|@)|код.{0,45}(?:на почту|электронную почту)|отправил[аи]?.{0,45}@|проверьте (?:электронную )?почту/i;
+const OTHER_CODE = /\b(?:backup|recovery) code\b|\b(?:via|by) (?:sms|whatsapp|text message)\b|\bcheck your (?:sms|whatsapp|text messages)\b|\b(?:we (?:just )?sent|code (?:was )?sent)\b|код.{0,40}(?:отправлен|из смс)|отправили.{0,30}код|резервный код/i;
+const CODE_REJECTED = /incorrect (?:password|code)|wrong (?:password|code)|invalid code|code (?:has )?expired|(?:неверный|недействительный) код|неверный пароль|срок действия кода ист[её]к/i;
+const VERIFY_SUBMIT = /^(?:confirm|verify|next|continue|submit|done|подтвердить|проверить|далее|продолжить|отправить|готово)$/i;
 const BLOCKER = /captcha|verify (?:to continue|you.re human)|security check|try again later|too many attempts|account (?:suspended|banned|locked)|капч[аиу]|слишком много попыток|аккаунт заблокирован|попробуйте позже/i;
 const NETWORK = /no (?:internet|network) connection|network error|нет (?:сети|соединения)|ошибка сети/i;
 const EDIT_PROFILE = /^(edit profile|редактировать профиль|изменить профиль)$/i;
 const LOGIN_BUDGET_MS = 135_000;
+const TOTP_PERIOD_MS = 30_000;
+const TOTP_MIN_REMAINING_MS = 12_000;
 
-const labels = (screen: UiScreen) => screen.els.map(label).join('\n');
+const labels = (screen: UiScreen) => screen.els.filter((el) => el.pkg === screen.pkg && isVisible(el)).map(label).join('\n');
 const idLabel = (el: UiEl) => `${label(el)} ${el.resId.split('/').pop() ?? ''}`;
 const passwordField = (el: UiEl) => el.password || PASSWORD.test(idLabel(el));
 const matchesLabel = (el: UiEl, pattern: RegExp) => pattern.test(el.text.trim()) || pattern.test(el.desc.trim());
@@ -91,9 +99,33 @@ export function confirmedLoggedOut(screen: UiScreen): boolean {
 
 function codeField(screen: UiScreen): UiEl | undefined {
   const fields = editTexts(screen);
-  const candidates = fields.filter((el) => el.enabled && el.pkg === screen.pkg && !passwordField(el));
+  const text = labels(screen);
+  const authenticatorPrompt = AUTHENTICATOR.test(text);
+  const candidates = fields.filter((el) => el.enabled && el.pkg === screen.pkg && !PASSWORD.test(idLabel(el)) && (!el.password || authenticatorPrompt));
   return candidates.find((el) => CODE_FIELD.test(idLabel(el))) ??
-    (fields.length === 1 && candidates.length === 1 && CODE_SCREEN.test(labels(screen)) ? candidates[0] : undefined);
+    (candidates.length === 1 && candidates.length === fields.length && (CODE_SCREEN.test(text) || authenticatorPrompt) ? candidates[0] : undefined);
+}
+
+function verificationSource(screen: UiScreen, authenticatorSelected = false) {
+  const text = screen.els.filter((el) => el.pkg === screen.pkg && isVisible(el) &&
+    !(matchesLabel(el, /^(?:use (?:a )?|try (?:a )?)?(?:(?:backup|recovery) code|(?:код восстановления|резервный код))$/i) && clickTarget(el).clickable))
+    .map(label).join('\n');
+  if (EMAIL_CHALLENGE.test(text)) return 'email';
+  if (OTHER_CODE.test(text)) return 'manual';
+  if (AUTHENTICATOR.test(text) || (authenticatorSelected && CODE_SCREEN.test(text))) return 'authenticator';
+  return 'manual';
+}
+
+function challengeMatchesHandle(screen: UiScreen, username: string): boolean {
+  const handles = new Set(screen.els.filter((el) => el.pkg === screen.pkg && isVisible(el))
+    .map((el) => label(el).toLowerCase()).filter((text) => /^@[a-z\d._]{1,100}$/.test(text)));
+  return handles.size === 1 && handles.has(`@${username.toLowerCase()}`);
+}
+
+export function confirmedAuthenticatorChallenge(screen: UiScreen, username: string): boolean {
+  const text = labels(screen);
+  return !NETWORK.test(text) && !BLOCKER.test(text) && !CODE_REJECTED.test(text) && Boolean(codeField(screen)) &&
+    verificationSource(screen) === 'authenticator' && challengeMatchesHandle(screen, username.trim().replace(/^@+/, ''));
 }
 
 export function tiktokChallengeMatchesMailbox(text: string, email: string): boolean {
@@ -136,12 +168,21 @@ async function enterText(adb: AdbClient, deviceId: string, field: UiEl, value: s
   await adb.inputText(deviceId, value, true);
 }
 
-async function submitCode(adb: AdbClient, deviceId: string, pkg: string, field: UiEl, code: string): Promise<void> {
+async function submitCode(adb: AdbClient, deviceId: string, pkg: string, field: UiEl, code: string, expiresAt = Infinity): Promise<void> {
   await enterText(adb, deviceId, field, code);
-  const screen = await screenFor(adb, deviceId, pkg);
-  if (!screen || !codeField(screen)) return;
-  const confirm = button(screen, /^(?:confirm|next|continue|submit|done|подтвердить|далее|продолжить|отправить|готово)$/i);
-  if (confirm) await tapEl(adb, deviceId, confirm);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const screen = await screenFor(adb, deviceId, pkg);
+    if (!screen || !codeField(screen)) return;
+    const text = labels(screen);
+    if (NETWORK.test(text) || BLOCKER.test(text) || CODE_REJECTED.test(text)) return;
+    const confirm = button(screen, VERIFY_SUBMIT);
+    if (confirm) {
+      if (Date.now() >= expiresAt) throw new Error('totp_expired');
+      await tapEl(adb, deviceId, confirm);
+      return;
+    }
+    await sleep(350);
+  }
 }
 
 export function mailboxConfig(req: DeviceAccountLoginRequest): ImapConfig | undefined {
@@ -208,9 +249,13 @@ export async function runDeviceAccountLogin(
     const pkg = resolved.packageName;
     await adb.wakeUp(deviceId);
     await adb.shell(deviceId, 'wm dismiss-keyguard');
-    await adb.openApp(deviceId, pkg);
-    await sleep(1600);
     const read = () => screenFor(adb, deviceId, pkg);
+    let screen = platform === 'instagram' ? await read() : null;
+    if (!screen || (!codeField(screen) && !confirmedLoggedOut(screen))) {
+      await adb.openApp(deviceId, pkg);
+      await sleep(1600);
+      screen = await read();
+    }
     const readSubmit = async (stage: 'identifier' | 'password'): Promise<UiEl | undefined> => {
       for (let attempt = 0; attempt < 3 && Date.now() < deadline; attempt++) {
         await sleep(300);
@@ -226,37 +271,71 @@ export async function runDeviceAccountLogin(
       }
       return undefined;
     };
-    let screen = await read();
     if (!screen) return fail('Не удалось прочитать экран входа');
     if (NETWORK.test(labels(screen)) || BLOCKER.test(labels(screen))) {
       return fail('Вход остановлен из-за ошибки сети или запроса проверки на телефоне');
     }
-    if (codeField(screen)) return fail('Приложение уже ждёт код. Введите его вручную через панель.');
-    if (!confirmedLoggedOut(screen)) {
-      if (await verifyOwnProfile(adb, deviceId, pkg, platform, username)) return finish(true);
-      screen = await read();
+    const pendingCode = codeField(screen);
+    if (pendingCode) {
+      if (platform !== 'instagram' || !confirmedAuthenticatorChallenge(screen, username)) {
+        return fail('Приложение уже ждёт код. Автоматический ввод требует подтверждённого аккаунта и способа проверки.');
+      }
+    } else {
+      if (!confirmedLoggedOut(screen)) {
+        if (await verifyOwnProfile(adb, deviceId, pkg, platform, username)) return finish(true);
+        screen = await read();
+      }
+      if (!screen || !confirmedLoggedOut(screen)) {
+        return fail('Экран выхода из аккаунта не подтверждён. Проверьте открытый профиль или завершите вход вручную.');
+      }
+      if (!password) return fail('Укажите пароль для повторного входа');
     }
-    if (!screen || !confirmedLoggedOut(screen)) {
-      return fail('Экран выхода из аккаунта не подтверждён. Проверьте открытый профиль или завершите вход вручную.');
-    }
-    if (!password) return fail('Укажите пароль для повторного входа');
 
     let identifierSubmittedAt: Date | undefined;
     let passwordSubmittedAt: Date | undefined;
     let submittedAfter: Date | undefined;
     let sentEmail = false;
-    let selectedVerificationMethod = false;
+    let submittedTotp = false;
+    let selectedVerificationMethod: 'authenticator' | 'email' | undefined;
+    const preferAuthenticator = platform === 'instagram' && Boolean(req.twoFactorSeed);
     const navigation = new Set<string>();
     let aiAttempts = 0;
     for (let step = 0; step < 12 && Date.now() < deadline; step++) {
       if (!screen) return fail('Приложение не показало следующий экран входа');
       const text = labels(screen);
       if (NETWORK.test(text) || BLOCKER.test(text)) return fail('Вход остановлен из-за ошибки сети или запроса проверки на телефоне');
-      if (/incorrect password|wrong password|неверный пароль|incorrect code|invalid code|неверный код/i.test(text)) {
+      if (CODE_REJECTED.test(text)) {
         return fail('Приложение отклонило пароль или проверочный код');
       }
 
-      const send = submittedAfter && !sentEmail && EMAIL_CHALLENGE.test(text) &&
+      const field = codeField(screen);
+      const source = verificationSource(screen, selectedVerificationMethod === 'authenticator');
+      const verifying = Boolean(submittedAfter && VERIFY_METHOD.test(text));
+      if (submittedAfter && !selectedVerificationMethod && preferAuthenticator && source !== 'authenticator' &&
+        (field || verifying || source === 'email') && !navigation.has('verification_options')) {
+        let more = button(screen, OTHER_OPTIONS);
+        if (!more && button(screen, MORE_OPTIONS) && aiAttempts < 2 && Date.now() + 13_000 < deadline) {
+          aiAttempts++;
+          const action = await suggestLoginAction({ platform, phase: 'verification', actions: ['verification_options'], apiKey: req.claudehubApiKey }, logger);
+          if (action) {
+            const fresh = await read();
+            if (!fresh || fresh.xml !== screen.xml) {
+              screen = fresh;
+              continue;
+            }
+            more = button(fresh, MORE_OPTIONS);
+          }
+        }
+        if (more && !button(screen, AUTHENTICATOR_METHOD)) {
+          navigation.add('verification_options');
+          await tapEl(adb, deviceId, more);
+          await sleep(900);
+          screen = await read();
+          continue;
+        }
+      }
+
+      const send = submittedAfter && !sentEmail && source === 'email' &&
         button(screen, /^(?:send code|отправить код|получить код)$/i);
       if (send) {
         sentEmail = true;
@@ -266,16 +345,12 @@ export async function runDeviceAccountLogin(
         screen = await read();
         continue;
       }
-      const field = codeField(screen);
       if (field) {
-        let code: string;
+        let mailCode: string | undefined;
         let codeMailbox: string | undefined;
-        const emailRequested = EMAIL_CHALLENGE.test(text);
-        const totp = platform === 'instagram' && AUTHENTICATOR.test(text) && !emailRequested;
-        if (totp && req.twoFactorSeed) {
-          if (30_000 - Date.now() % 30_000 < 6_000) await sleep(30_000 - Date.now() % 30_000 + 200);
-          code = authenticatorCode(req.twoFactorSeed);
-        } else if (emailRequested && submittedAfter) {
+        const totp = platform === 'instagram' && source === 'authenticator';
+        if (totp && !req.twoFactorSeed) return fail('Для кода Instagram сохраните ключ Base32 приложения-аутентификатора.');
+        if (source === 'email' && submittedAfter) {
           const email = mailboxConfig(req);
           if (!email) return fail('Введите код из письма на плате. Для Outlook подключите IMAP через Microsoft OAuth2.');
           if (platform === 'tiktok' && !tiktokChallengeMatchesMailbox(text, email.email)) {
@@ -283,19 +358,43 @@ export async function runDeviceAccountLogin(
           }
           const maxWaitSec = Math.min(75, Math.floor((deadline - Date.now()) / 1000));
           if (maxWaitSec < 1) return fail('Истекло время автоматического входа. Введите код вручную.');
-          const result = await pollVerificationCode(email, { platform, maxWaitSec, receivedAfter: submittedAfter });
+          const result = await imapClient.pollVerificationCode(email, { platform, maxWaitSec, receivedAfter: submittedAfter });
           if (!result.ok || !result.code) return fail(result.error || 'Код не получен. Введите его на плате.');
-          code = result.code;
+          mailCode = result.code;
           codeMailbox = email.email;
-        } else {
+        } else if (!totp) {
           return fail('Приложение запросило подтверждение. Введите код на плате.');
         }
-        const current = await read();
-        if (!current) return fail('Экран ввода кода изменился');
-        const currentField = codeField(current);
-        if (!currentField || (platform === 'tiktok' && codeMailbox &&
-          !tiktokChallengeMatchesMailbox(labels(current), codeMailbox))) return fail('Экран ввода кода изменился');
-        await submitCode(adb, deviceId, pkg, currentField, code);
+
+        let current = await read();
+        if (totp) {
+          const remaining = TOTP_PERIOD_MS - Date.now() % TOTP_PERIOD_MS;
+          if (remaining < TOTP_MIN_REMAINING_MS) {
+            if (Date.now() + remaining + 200 >= deadline) return fail('Истекло время автоматического входа. Введите код на плате.');
+            await sleep(remaining + 200);
+            current = await read();
+          }
+        }
+        const currentField = current && codeField(current);
+        const currentText = current ? labels(current) : '';
+        if (!current || !currentField || BLOCKER.test(currentText) || NETWORK.test(currentText) || CODE_REJECTED.test(currentText) ||
+          verificationSource(current, selectedVerificationMethod === 'authenticator') !== source ||
+          (pendingCode && !challengeMatchesHandle(current, username)) ||
+          (platform === 'tiktok' && codeMailbox && !tiktokChallengeMatchesMailbox(currentText, codeMailbox))) {
+          return fail('Экран ввода кода изменился');
+        }
+        let code = mailCode;
+        let expiresAt = Infinity;
+        if (totp && req.twoFactorSeed) {
+          const now = Date.now();
+          expiresAt = now + TOTP_PERIOD_MS - now % TOTP_PERIOD_MS;
+          if (expiresAt - now < TOTP_MIN_REMAINING_MS || now >= deadline) return fail('До истечения кода осталось мало времени. Повторите вход.');
+          try { code = authenticatorCode(req.twoFactorSeed, now); }
+          catch { return fail('Не удалось сгенерировать код. Сохраните корректный ключ Base32 приложения-аутентификатора Instagram.'); }
+        }
+        if (!code) return fail('Не удалось получить код подтверждения.');
+        submittedTotp = totp;
+        await submitCode(adb, deviceId, pkg, currentField, code, expiresAt);
         break;
       }
 
@@ -307,7 +406,7 @@ export async function runDeviceAccountLogin(
         screen = await read();
         continue;
       }
-      if (form?.password && !passwordSubmittedAt) {
+      if (form?.password && password && !passwordSubmittedAt) {
         let target = form.password;
         if (form.identifier) {
           await enterText(adb, deviceId, form.identifier, username);
@@ -329,15 +428,17 @@ export async function runDeviceAccountLogin(
         continue;
       }
 
-      const verifying = Boolean(submittedAfter && VERIFY_METHOD.test(text));
-      if (verifying && !selectedVerificationMethod) {
-        const preferred = platform === 'instagram' && req.twoFactorSeed
-          ? /^(?:authentication app|authenticator app|приложение-аутентификатор)$/i
-          : /^(?:email|verify by email|email verification|электронная почта|по почте)$/i;
-        const method = button(screen, preferred);
-        if (method) {
-          selectedVerificationMethod = true;
-          await tapEl(adb, deviceId, method);
+      if (verifying) {
+        const preferred = preferAuthenticator ? AUTHENTICATOR_METHOD : /^(?:email|verify by email|email verification|электронная почта|по почте)$/i;
+        const method = button(screen, preferred, Boolean(selectedVerificationMethod));
+        const confirm = selectedVerificationMethod && method && !navigation.has('verification_confirm') && button(screen, VERIFY_SUBMIT);
+        if (!selectedVerificationMethod && method) {
+          selectedVerificationMethod = preferAuthenticator ? 'authenticator' : 'email';
+        }
+        const next = confirm || (method && !navigation.has('verification_selected') ? method : undefined);
+        if (next) {
+          navigation.add(confirm ? 'verification_confirm' : 'verification_selected');
+          await tapEl(adb, deviceId, next);
           await sleep(1300);
           screen = await read();
           continue;
@@ -403,6 +504,11 @@ export async function runDeviceAccountLogin(
       await sleep(1400);
       screen = await read();
       if (!screen) continue;
+      const text = labels(screen);
+      if (CODE_REJECTED.test(text)) return fail(submittedTotp
+        ? 'Instagram отклонил код. Проверьте ключ Base32 и синхронизацию времени на ПК фермы.'
+        : 'Приложение отклонило проверочный код.');
+      if (NETWORK.test(text) || BLOCKER.test(text)) return fail('Вход остановлен из-за ошибки сети или запроса проверки на телефоне');
       const later = button(screen, /^(?:not now|не сейчас)$/i);
       if (later && /save (?:your )?login|сохранить данные для входа/i.test(labels(screen))) {
         await tapEl(adb, deviceId, later);
@@ -411,7 +517,8 @@ export async function runDeviceAccountLogin(
       if (await verifyOwnProfile(adb, deviceId, pkg, platform, username)) return finish();
     }
     return fail('Вход в ожидаемый профиль не подтверждён. Проверьте экран на плате.');
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.message === 'totp_expired') return fail('Код истёк до подтверждения на плате. Повторите вход.');
     logger.warn({ deviceId, platform }, 'device-agent: auto-login stopped');
     return fail('Сбой автоматического входа. Проверьте экран на плате.');
   }

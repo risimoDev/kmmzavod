@@ -24,11 +24,12 @@ import type { Logger } from 'pino';
 import { config } from './config';
 import { AdbClient } from './adb-client';
 import { PackageResolver } from './package-resolver';
-import { confirmedLoggedOut } from './account-login';
+import { confirmedAuthenticatorChallenge, confirmedLoggedOut } from './account-login';
+import { applyDeviceCookies } from './account-cookies';
 import type { ProxyManager } from './proxy-manager';
 import { allowsHashtagTap, decide, findPostButton, hasDraftReceipt, hasPublishReceipt, initialFlowState, isAppOffline, isDraftTap, isNewPostOnProfile, isPopupDismissLabel, isPostLabel, uploadPercent, type FlowPlatform } from './publish-flow';
 import { snapshotProfile, openProfile, type ProfileSnapshot } from './profile-stats';
-import { center, clickTarget, dumpScreen, editTexts, isVisible, saveDebugSnapshot, sleep, tapEl, typeText } from './ui-automation';
+import { center, clickTarget, dumpScreen, editTexts, isVisible, saveDebugSnapshot, sleep, tapEl, typeText, type UiScreen } from './ui-automation';
 import { consultAiAutopilot } from './ai-autopilot';
 
 function escapeRegExp(str: string): string {
@@ -65,6 +66,8 @@ export interface PublishRequest {
   caption: string;
   /** The account's own username — needed to verify the post on its profile. */
   username?: string;
+  /** Bought-account cookies: substituted into the app's WebView jar before publishing. */
+  cookieNormalized?: Record<string, string>;
   claudehubApiKey?: string;
   aiModel?: string;
 }
@@ -251,6 +254,33 @@ export async function publishToDevice(
       return result({ ok: false, retryable: false, detail: resolved.error || `Приложение ${platform} не установлено на телефоне ${deviceId}` });
     }
     const pkg = resolved.packageName;
+    // A bought account ships with a live web session: replace the app's cookie jar so the
+    // board opens already authorized instead of walking the login/2FA/captcha screens.
+    if (req.cookieNormalized && Object.keys(req.cookieNormalized).length) {
+      updateProgress(deviceId, { platform, stage: 'prepare', step: 'Подмена cookie аккаунта на плате...', percent: 46 });
+      const applied = await applyDeviceCookies(
+        { deviceId, platform: flowPlatform, cookies: req.cookieNormalized },
+        adb,
+        new PackageResolver(adb, logger),
+        logger,
+      );
+      if (applied.ok) {
+        logger.info({ deviceId, platform, applied: applied.applied }, 'publish: account cookies substituted');
+        await sleep(3_000);
+      } else {
+        // Never block a publish that could still work with the session already on the board.
+        logger.warn({ deviceId, platform, detail: applied.detail }, 'publish: cookie substitution failed — continuing with the current session');
+      }
+    }
+    const requiresLogin = (screen: UiScreen) => screen.pkg === pkg && (
+      confirmedLoggedOut(screen) || (flowPlatform === 'instagram' && !!username && confirmedAuthenticatorChallenge(screen, username))
+    );
+    if (flowPlatform === 'instagram' && username) {
+      const current = await dumpScreen(adb, deviceId, 1);
+      if (current && requiresLogin(current)) {
+        return result({ ok: false, retryable: false, authRequired: true, detail: 'Приложение запросило повторный вход' });
+      }
+    }
 
     // Instagram opens the profile by username (deep link); TikTok via its own "Profile" tab.
     const canReadProfile = flowPlatform === 'tiktok' || Boolean(username);
@@ -288,7 +318,7 @@ export async function publishToDevice(
         detail: 'Приложение на телефоне без сети («Network error») ещё до публикации — проверьте прокси/интернет платы',
       });
     }
-    if (before?.pkg === pkg && confirmedLoggedOut(before)) {
+    if (before && requiresLogin(before)) {
       return result({ ok: false, retryable: false, authRequired: true, detail: 'Приложение запросило повторный вход' });
     }
 
@@ -440,7 +470,7 @@ export async function publishToDevice(
         await sleep(3000);
         continue;
       } else {
-        if (screen.pkg === pkg && confirmedLoggedOut(screen)) {
+        if (requiresLogin(screen)) {
           return result({ ok: false, retryable: false, authRequired: true, detail: 'Приложение запросило повторный вход' });
         }
         const action = decide(flowPlatform, screen, st, !!caption, caption);

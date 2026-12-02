@@ -680,6 +680,13 @@ export const accountFarmApi = {
     error?: string;
   }>(`/api/v1/farm/social-accounts/${id}/device-login`, { method: 'POST' }),
 
+  /** Store bought-account cookies on the account (they are pushed to the board on login/publish). */
+  setAccountCookies: (id: string, cookieNormalized: Record<string, string>) =>
+    apiFetch<{ updated: boolean; account: { platform: string; deviceId: string } }>(
+      `/api/v1/farm/social-accounts/${id}/cookies`,
+      { method: 'POST', body: JSON.stringify({ cookieNormalized }) },
+    ),
+
   testEmail: (id: string) => apiFetch<{
     ok: boolean;
     messageCount?: number;

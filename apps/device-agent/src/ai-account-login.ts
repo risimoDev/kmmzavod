@@ -1,6 +1,7 @@
 import type { Logger } from 'pino';
 import { config } from './config';
-import { extractJsonFromText, queryClaudeHubVision } from './ai-autopilot';
+import * as aiAutopilot from './ai-autopilot';
+import { extractJsonFromText } from './ai-autopilot';
 
 export type LoginAction = 'identifier' | 'login_options' | 'verification_options';
 
@@ -16,7 +17,7 @@ export async function suggestLoginAction(
   const apiKey = input.apiKey || config.CLAUDEHUB_API_KEY;
   if (!apiKey || apiKey.startsWith('change_me') || !input.actions.length) return undefined;
   try {
-    const response = await queryClaudeHubVision({
+    const response = await aiAutopilot.queryClaudeHubVision({
       apiKey,
       baseUrl: config.CLAUDEHUB_BASE_URL,
       model: config.CLAUDEHUB_MODEL,

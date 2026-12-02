@@ -14,7 +14,7 @@ import {
   EmptyState,
 } from "@/components/ui/primitives";
 import { relativeTime, cn, accountUrl } from "@/lib/utils";
-import { parsePhoneAccountExport, parseTikTokPhoneExport } from "@/lib/farm-account-import";
+import { normalizeAuthenticatorSeed, parseInstagramPhoneExport, parsePhoneAccountExport, parseTikTokPhoneExport } from "@/lib/farm-account-import";
 import {
   accountFarmApi,
   socialAccountsApi,
@@ -709,13 +709,7 @@ function getImportFormats(
       label: "Instagram · login;password;2fa;cookie",
       template: "login;password;2fa;cookie",
       placeholder: "username;password;BASE32_KEY;sessionid=...",
-      parse: (line) => {
-        const [accountName, password, seed, cookie] = line.split(";", 4);
-        const twoFactorSeed = seed?.replace(/\s/g, "").toUpperCase();
-        if (cookie === undefined || !accountName?.trim() || !password ||
-          (twoFactorSeed && !/^[A-Z2-7]{16,256}=*$/.test(twoFactorSeed))) return null;
-        return { accountName: accountName.trim(), username: accountName.trim(), password, twoFactorSeed: twoFactorSeed || undefined };
-      },
+      parse: parseInstagramPhoneExport,
     };
     const tiktokExport = (microsoft: boolean): ImportFormat => ({
       id: microsoft ? "tiktok_device_export_microsoft" : "tiktok_device_export",
@@ -911,6 +905,7 @@ function AccountsTab() {
   const [showCreate, setShowCreate] = useState(false);
   const [editingAccount, setEditingAccount] = useState<FarmSocialAccount | null>(null);
   const [loggingInId, setLoggingInId] = useState<string | null>(null);
+  const [savingCookiesId, setSavingCookiesId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [actionToast, setActionToast] = useState<{ id: string; ok: boolean; message: string } | null>(null);
   const [importing, setImporting] = useState(false);
@@ -980,6 +975,43 @@ function AccountsTab() {
       setActionToast({ id: account.id, ok: false, message: `Ошибка: ${e.message || "Не удалось выполнить вход"}` });
     } finally {
       setLoggingInId(null);
+    }
+  };
+
+  /** `a=1; b=2` (or a `Cookie:` line) → object the API expects. */
+  const parseCookieInput = (raw: string): Record<string, string> => {
+    const out: Record<string, string> = {};
+    for (const part of raw.replace(/^cookie:\s*/i, "").split(";")) {
+      const eq = part.indexOf("=");
+      if (eq < 1) continue;
+      const key = part.slice(0, eq).trim();
+      const value = part.slice(eq + 1).trim().replace(/^"|"$/g, "");
+      if (/^[A-Za-z0-9_.\-]{1,80}$/.test(key) && value) out[key] = value;
+    }
+    return out;
+  };
+
+  const handleSetCookies = async (account: FarmSocialAccount) => {
+    const raw = window.prompt(
+      `Cookie для @${account.accountName} — строка «sessionid=...; sid_guard=...; ...»:\n`
+      + "После сохранения нажмите «Войти на телефоне»: cookie будут подставлены в приложение без пароля и 2FA.",
+      "",
+    );
+    if (!raw?.trim()) return;
+    const cookies = parseCookieInput(raw);
+    if (!Object.keys(cookies).length) {
+      alert("В строке не найдено ни одной пары name=value");
+      return;
+    }
+    setSavingCookiesId(account.id);
+    setActionToast(null);
+    try {
+      await accountFarmApi.setAccountCookies(account.id, cookies);
+      setActionToast({ id: account.id, ok: true, message: `Cookie сохранены (${Object.keys(cookies).length} шт.). Нажмите «Войти на телефоне».` });
+    } catch (e: any) {
+      setActionToast({ id: account.id, ok: false, message: `Ошибка cookie: ${e.message}` });
+    } finally {
+      setSavingCookiesId(null);
     }
   };
 
@@ -1105,10 +1137,22 @@ function AccountsTab() {
                     <Button
                       variant="outline"
                       size="xs"
+                      loading={savingCookiesId === a.id}
+                      disabled={loggingInId !== null && loggingInId !== a.id}
+                      onClick={() => handleSetCookies(a)}
+                      title="Вставить cookie купленного аккаунта — вход на плате без пароля и 2FA"
+                    >
+                      Cookie
+                    </Button>
+                  )}
+                  {a.authMethod === "device" && (
+                    <Button
+                      variant="outline"
+                      size="xs"
                       loading={loggingInId === a.id}
                       disabled={loggingInId !== null && loggingInId !== a.id}
                       onClick={() => handleQuickDeviceLogin(a)}
-                      title="Автоматический вход на телефоне через ADB с вводом пароля и кодов из почты"
+                      title="Автоматический вход на телефоне с сохранёнными данными"
                     >
                       Войти на телефоне
                     </Button>
@@ -1338,8 +1382,9 @@ function EditCredentialsModal({
     }
   };
 
+  const normalizedSeed = normalizeAuthenticatorSeed(twoFactorSeed);
   const newLoginSecrets = {
-    twoFactorSeed: twoFactorSeed.trim() || undefined,
+    twoFactorSeed: normalizedSeed || undefined,
     emailOAuthRefreshToken: emailOAuthRefreshToken.trim() || undefined,
     emailOAuthClientId: emailOAuthClientId.trim() || undefined,
   };
@@ -1406,7 +1451,7 @@ function EditCredentialsModal({
     setLoggingIn(true);
     setFeedback({
       type: "info",
-      msg: `Запуск приложения ${account.platform} на телефоне ${deviceId || account.deviceId || "..."}... Ввод логина, пароля и чтение 2FA кода из почты.`,
+      msg: `Запускаю ${account.platform} на телефоне ${deviceId || account.deviceId || "..."}. Способ подтверждения определяется по экрану приложения.`,
     });
     try {
       const targetAuthMethod = (account.authMethod as "official" | "private" | "device") || "device";
@@ -1525,7 +1570,8 @@ function EditCredentialsModal({
         {account.platform === "instagram" && (
           <label className="block space-y-1 text-xs text-text-secondary">
             <span>Ключ приложения-аутентификатора{creds?.hasTwoFactorSeed ? " (сохранён)" : ""}</span>
-            <Input type="password" autoComplete="off" value={twoFactorSeed} onChange={(e) => setTwoFactorSeed(e.target.value)} />
+            <Input type="password" autoComplete="off" value={twoFactorSeed} onChange={(e) => setTwoFactorSeed(e.target.value)} aria-invalid={normalizedSeed === null} />
+            {normalizedSeed === null && <span className="block text-danger">Введите постоянный ключ Base32 из настроек Instagram.</span>}
           </label>
         )}
         <div className="border-t border-border/50 pt-3 space-y-3">
@@ -1660,7 +1706,7 @@ function EditCredentialsModal({
               variant="outline"
               size="sm"
               loading={testingEmail}
-              disabled={saving || loggingIn || (!email && !creds?.email)}
+              disabled={saving || loggingIn || normalizedSeed === null || (!email && !creds?.email)}
               onClick={handleTestEmail}
             >
               ✉ Проверить почту (IMAP)
@@ -1669,7 +1715,7 @@ function EditCredentialsModal({
               variant="primary"
               size="sm"
               loading={loggingIn}
-              disabled={saving || testingEmail || !deviceId}
+              disabled={saving || testingEmail || !deviceId || normalizedSeed === null}
               onClick={handleDeviceLogin}
               title={!deviceId ? "Сначала выберите телефон из фермы" : "Войти в приложение на телефоне"}
             >
@@ -1680,7 +1726,7 @@ function EditCredentialsModal({
             <Button variant="ghost" size="sm" onClick={onClose}>
               Закрыть
             </Button>
-            <Button variant="secondary" size="sm" loading={saving} disabled={testingEmail || loggingIn} onClick={handleSave}>
+            <Button variant="secondary" size="sm" loading={saving} disabled={testingEmail || loggingIn || normalizedSeed === null} onClick={handleSave}>
               Сохранить
             </Button>
           </div>

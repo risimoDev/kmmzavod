@@ -638,6 +638,15 @@ export const deviceAgentClient = {
     return agentPost('/device/account/login', { ...opts, claudehubApiKey: config.CLAUDEHUB_API_KEY || undefined }, { timeout: 180_000 });
   },
 
+  /** Replace the board's app cookie jar with an uploaded account session (no login dialogs). */
+  async applyCookies(opts: {
+    deviceId: string;
+    platform: 'tiktok' | 'instagram';
+    cookies: Record<string, string>;
+  }): Promise<{ ok: boolean; detail?: string; applied?: number; prefsUpdated?: number; cookieDb?: string; backup?: string }> {
+    return agentPost('/device/account/cookies', opts, { timeout: 180_000 });
+  },
+
   async testEmail(opts: {
     email: string;
     password?: string;

@@ -10,6 +10,7 @@
  * - Поддержка любых сценариев: соцсети (Instagram, TikTok) и e-commerce (Wildberries)
  */
 import { execFile, spawn } from 'node:child_process';
+import fs from 'node:fs';
 import { promisify } from 'node:util';
 import type { Logger } from 'pino';
 import { config } from './config';
@@ -151,6 +152,47 @@ export class AdbClient {
   async pushFile(serial: string, localPath: string, remotePath: string, timeoutMs = 120_000): Promise<void> {
     this.logger.info({ serial, localPath, remotePath }, 'adb: pushing file to board');
     await this.exec(['-s', serial, 'push', localPath, remotePath], timeoutMs);
+  }
+
+  /**
+   * Pull a device file to the host byte-for-byte. Rooted=true reads via `su -c cat`,
+   * which is required for files inside /data/data of a foreign app.
+   */
+  pullFile(serial: string, remotePath: string, localPath: string, timeoutMs = 60_000, rooted = true): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const cat = `cat ${shQuote(remotePath)}`;
+      const args = rooted
+        ? ['-s', serial, 'exec-out', 'su', '-c', shQuote(cat)]
+        : ['-s', serial, 'exec-out', cat];
+      this.logger.info({ serial, remotePath, localPath }, 'adb: pulling file from board');
+      const proc = spawn(this.adbPath, args, { windowsHide: true });
+      const out = fs.createWriteStream(localPath);
+      let errBuf = '';
+
+      const timer = setTimeout(() => {
+        proc.kill();
+        out.destroy();
+        reject(new Error(`ADB pull timeout (${timeoutMs}ms) for ${remotePath}`));
+      }, timeoutMs);
+
+      proc.stdout.pipe(out, { end: false });
+      proc.stderr.on('data', (d: Buffer) => { errBuf += d.toString(); });
+      proc.on('error', (err) => {
+        clearTimeout(timer);
+        out.destroy();
+        reject(err);
+      });
+      proc.on('close', (code) => {
+        clearTimeout(timer);
+        out.end(() => {
+          if (code === 0) {
+            resolve();
+          } else {
+            reject(new Error(`ADB pull failed (${remotePath}): ${errBuf.trim() || `exit ${code}`}`));
+          }
+        });
+      });
+    });
   }
 
   /** Broadcast MEDIA_SCANNER_SCAN_FILE so Android gallery indexes the file immediately. */

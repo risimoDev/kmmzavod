@@ -13,7 +13,8 @@ import { ScriptEngine } from './script-engine';
 import { collectProfileStats } from './profile-stats';
 import { verifyRecentPost } from './verify-post';
 import { PackageResolver } from './package-resolver';
-import { confirmedLoggedOut, resetTikTokModSettings, runDeviceAccountLogin, submitVerificationCodeOnDevice } from './account-login';
+import { confirmedAuthenticatorChallenge, confirmedLoggedOut, resetTikTokModSettings, runDeviceAccountLogin, submitVerificationCodeOnDevice } from './account-login';
+import { applyDeviceCookies } from './account-cookies';
 import { dumpScreen } from './ui-automation';
 import { testImapConnection, pollVerificationCode } from './imap-client';
 import { deviceMutex } from './lib/device-mutex';
@@ -513,6 +514,8 @@ const PublishBody = z.object({
   caption: z.string().default(''),
   // Own username — lets the agent verify the post on the profile (ok only after that).
   username: z.string().max(100).optional(),
+  // Bought-account cookies: replaced in the app's WebView jar before opening it.
+  cookieNormalized: z.record(z.string()).optional(),
   // Verify the phone leaves via its proxy before opening the app (only enforced when the farm uses proxies).
   checkIpFirst: z.boolean().default(true),
   claudehubApiKey: z.string().optional(),
@@ -680,10 +683,11 @@ const accountLoginHandler = async (req: any, reply: any) => {
       if (!guard.ok) return { ok: false, detail: 'Перед входом нужно подтвердить маршрут через прокси платы' };
     }
     if (parsed.data.recover) {
-      const { deviceId } = parsed.data;
-      const app = await packageResolver.resolve(deviceId, parsed.data.platform);
+      const { deviceId, platform, username, twoFactorSeed } = parsed.data;
+      const app = await packageResolver.resolve(deviceId, platform);
       const screen = await dumpScreen(adb, deviceId, 1);
-      if (!screen || screen.pkg !== app.packageName || !confirmedLoggedOut(screen)) {
+      const canResumeTotp = screen && platform === 'instagram' && twoFactorSeed && confirmedAuthenticatorChallenge(screen, username);
+      if (!screen || screen.pkg !== app.packageName || (!confirmedLoggedOut(screen) && !canResumeTotp)) {
         return { ok: false, detail: 'Выход из аккаунта на плате больше не подтверждается' };
       }
       if (parsed.data.platform === 'tiktok' &&
@@ -706,6 +710,57 @@ const accountLoginHandler = async (req: any, reply: any) => {
 
 app.post('/device/account/login', accountLoginHandler);
 app.post('/account/login', accountLoginHandler);
+
+// ── Cookie substitution (enter a bought account without login confirmations) ──
+
+const DeviceCookiesBody = z.object({
+  deviceId: z.string().min(1),
+  platform: z.enum(['tiktok', 'instagram']),
+  cookies: z.record(z.string()),
+  /** Re-read the app screen afterwards and report failure if it still asks for a login. */
+  checkSession: z.boolean().default(true),
+});
+
+const deviceCookiesHandler = async (req: any, reply: any) => {
+  const parsed = DeviceCookiesBody.safeParse(req.body);
+  if (!parsed.success) {
+    reply.code(400);
+    return { ok: false, error: parsed.error.flatten() };
+  }
+
+  let unlock: (() => void) | undefined;
+  try {
+    unlock = await deviceMutex.acquire(parsed.data.deviceId, DEVICE_WAIT_MS);
+    const result = await applyDeviceCookies(parsed.data, adb, packageResolver, logger);
+
+    // The app can take a few seconds to boot; a still-visible login form means the jar
+    // was written but the session did not take (wrong cookie format, different app build).
+    if (result.ok && parsed.data.checkSession && result.packageName) {
+      const pkg = result.packageName;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        await new Promise((r) => setTimeout(r, 4_000));
+        const screen = await dumpScreen(adb, parsed.data.deviceId, 1).catch(() => null);
+        if (!screen || screen.pkg !== pkg) continue;
+        if (!confirmedLoggedOut(screen)) break;
+        if (attempt === 2) {
+          return { ...result, ok: false, detail: 'Cookie записаны, но приложение снова показывает форму входа — проверьте формат cookie' };
+        }
+      }
+    }
+
+    if (!result.ok) reply.code(502);
+    return result;
+  } catch (err) {
+    logger.error({ err }, 'device-agent: /device/account/cookies failed');
+    reply.code(502);
+    return { ok: false, detail: err instanceof Error ? err.message : String(err) };
+  } finally {
+    unlock?.();
+  }
+};
+
+app.post('/device/account/cookies', deviceCookiesHandler);
+app.post('/account/cookies', deviceCookiesHandler);
 
 const TestEmailBody = z.object({
   email: z.string().email(),

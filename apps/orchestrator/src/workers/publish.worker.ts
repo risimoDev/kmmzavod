@@ -53,6 +53,37 @@ function deviceUsername(sessionData: string | null, accountName: string): string
   return valid(name) ?? valid(accountName);
 }
 
+/**
+ * Cookies uploaded with a bought account. The agent substitutes them into the app jar
+ * before publishing, so the board opens already authorized (no login/2FA dialogs).
+ */
+function deviceCookies(sessionData: string | null): Record<string, string> | undefined {
+  if (!sessionData) return undefined;
+  let creds: Record<string, unknown>;
+  try { creds = JSON.parse(decrypt(sessionData)) ?? {}; } catch { return undefined; }
+
+  const normalized = creds.cookieNormalized;
+  if (normalized && typeof normalized === 'object' && !Array.isArray(normalized)) {
+    const entries = Object.entries(normalized as Record<string, unknown>)
+      .filter(([k, v]) => k && typeof v === 'string' && v.length > 0) as Array<[string, string]>;
+    if (entries.length) return Object.fromEntries(entries);
+  }
+
+  // Legacy/simple format: a raw `a=1; b=2` line.
+  if (typeof creds.cookieRaw === 'string' && creds.cookieRaw.trim()) {
+    const parsed: Record<string, string> = {};
+    for (const part of creds.cookieRaw.split(';')) {
+      const eq = part.indexOf('=');
+      if (eq < 1) continue;
+      const key = part.slice(0, eq).trim();
+      const value = part.slice(eq + 1).trim().replace(/^"|"$/g, '');
+      if (key && value) parsed[key] = value;
+    }
+    if (Object.keys(parsed).length) return parsed;
+  }
+  return undefined;
+}
+
 const logger = rootLogger.child({ worker: 'publish' });
 
 /** A busy phone re-queues the job after this delay without burning an attempt. */
@@ -571,6 +602,7 @@ export function createPublishWorker(deps: Deps): Worker {
               videoUrl: presignedUrl,
               caption: fullCaption,
               username: deviceUsername(accountRaw.sessionData, accountRaw.accountName),
+              cookieNormalized: deviceCookies(accountRaw.sessionData),
               claudehubApiKey: config.CLAUDEHUB_API_KEY || undefined,
               aiModel: config.CLAUDEHUB_VISION_MODEL || 'gemini-flash-3.8',
             };

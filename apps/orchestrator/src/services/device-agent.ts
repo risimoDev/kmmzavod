@@ -233,6 +233,7 @@ export const deviceAgentService = {
     videoUrl: string;
     caption: string;
     username?: string;
+    cookieNormalized?: Record<string, string>;
     claudehubApiKey?: string;
     aiModel?: string;
   }): Promise<DevicePublishResult> {
@@ -243,13 +244,25 @@ export const deviceAgentService = {
         videoUrl: opts.videoUrl,
         caption: opts.caption,
         username: opts.username,
+        cookieNormalized: opts.cookieNormalized,
         // The agent refuses to open the app if the phone would post from the farm's own IP.
         checkIpFirst: true,
-        claudehubApiKey: opts.claudehubApiKey,
+        claudehubApiKey: opts.claudehubApiKey || undefined,
         aiModel: opts.aiModel,
       }, { timeout: DEVICE_PUBLISH_TIMEOUT_MS }),
       // The alternate request may have reached the phone even if its response was lost.
       { reportAlternateError: true },
+    );
+  },
+
+  /** Replace the app's WebView cookie jar on the board (bought-account session, no login). */
+  async applyCookies(opts: {
+    deviceId: string;
+    platform: 'instagram' | 'tiktok';
+    cookies: Record<string, string>;
+  }): Promise<{ ok: boolean; detail?: string; applied?: number; prefsUpdated?: number; cookieDb?: string; backup?: string }> {
+    return requestWithFallback((base) =>
+      agentClient.post(`${base}/device/account/cookies`, opts, { timeout: 3 * 60_000 }),
     );
   },
 

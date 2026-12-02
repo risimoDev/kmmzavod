@@ -8,6 +8,7 @@ import { isIP } from 'net';
 import { lookup as dnsLookup } from 'dns/promises';
 import { db } from '../lib/db';
 import { encrypt, decrypt } from '../lib/crypto';
+import { parseCookiePairs, parseTikTokCookies, sessionidFromCookie } from '../lib/cookies';
 import { computeReadiness } from '../lib/publish-readiness';
 import { getRedis } from '../lib/redis';
 import { logger } from '../logger';
@@ -235,51 +236,6 @@ type PrivateCreds = {
   techData?: string; twoFactorSeed?: string; email?: string; emailPassword?: string;
 };
 
-/** Pull the sessionid value out of a raw Cookie header string, if present. */
-function sessionidFromCookie(cookie?: string): string | undefined {
-  if (!cookie) return undefined;
-  const m = cookie.match(/sessionid=([^;|\s]+)/i);
-  return m ? decodeURIComponent(m[1]) : undefined;
-}
-
-type CookieObj = { name: string; value: string; domain?: string; path?: string };
-
-/**
- * Parse a TikTok cookie payload (browser-extension JSON array OR a `Cookie:`
- * header string) into a normalized cookie list + the sessionid.
- *
- * TikTok often exports without an explicit `sessionid` cookie but WITH `sid_guard`
- * (whose value embeds the sessionid: `<sessionid>|<ts>|...`, URL-encoded). We
- * derive the sessionid from it and inject a `sessionid` cookie so tiktok-uploader
- * — which authenticates by that cookie — has what it needs.
- */
-function parseTikTokCookies(raw?: string): { cookies?: CookieObj[]; sessionid?: string } {
-  if (!raw) return {};
-  const trimmed = raw.trim();
-
-  if (trimmed.startsWith('[')) {
-    let arr: unknown;
-    try { arr = JSON.parse(trimmed); } catch { return {}; }
-    if (!Array.isArray(arr)) return {};
-    const cookies: CookieObj[] = arr
-      .filter((c): c is CookieObj =>
-        !!c && typeof (c as any).name === 'string' && typeof (c as any).value === 'string')
-      .map((c) => ({ name: c.name, value: c.value, domain: c.domain ?? '.tiktok.com', path: c.path ?? '/' }));
-
-    let sessionid = cookies.find((c) => c.name === 'sessionid')?.value;
-    if (!sessionid) {
-      const guard = cookies.find((c) => c.name === 'sid_guard')?.value;
-      if (guard) sessionid = decodeURIComponent(guard).split('|')[0] || undefined;
-    }
-    if (sessionid && !cookies.some((c) => c.name === 'sessionid')) {
-      cookies.push({ name: 'sessionid', value: sessionid, domain: '.tiktok.com', path: '/' });
-    }
-    return { cookies: cookies.length ? cookies : undefined, sessionid };
-  }
-
-  // Header-style string: `sessionid=...; csrftoken=...`
-  return { sessionid: sessionidFromCookie(trimmed) };
-}
 
 /**
  * Build the private-publisher session blob from import/credential input.
@@ -921,7 +877,8 @@ export async function accountFarmRoutes(app: FastifyInstance) {
           importNote = note;
         } else if (acc.authMethod === 'device') {
           accessTokenEnc = encrypt('device');
-          if (acc.username || acc.password || acc.email || acc.emailPassword) {
+          const cookieNormalized = parseCookiePairs(acc.cookie);
+          if (acc.username || acc.password || acc.email || acc.emailPassword || cookieNormalized) {
             sessionDataEnc = encrypt(JSON.stringify({
               username: acc.username || acc.accountName,
               password: acc.password,
@@ -932,8 +889,11 @@ export async function accountFarmRoutes(app: FastifyInstance) {
               emailOAuthClientId: acc.emailOAuthClientId,
               imapHost: acc.imapHost,
               imapPort: acc.imapPort,
-              loginStatus: 'needs_login',
+              // Bought accounts: the cookie jar lets the board enter without confirmations.
+              cookieNormalized,
+              loginStatus: cookieNormalized ? 'cookie_ready' : 'needs_login',
             }));
+            if (cookieNormalized) importNote = `загружено cookie: ${Object.keys(cookieNormalized).length}`;
           }
         } else {
           if (!acc.accessToken) throw new Error('Official account needs accessToken');
@@ -1035,8 +995,9 @@ export async function accountFarmRoutes(app: FastifyInstance) {
       const mergedEmailPassword = (body.emailPassword !== undefined && body.emailPassword !== '') ? body.emailPassword : existingCreds.emailPassword;
       const mergedImapHost = (body.imapHost !== undefined && body.imapHost !== '') ? body.imapHost : existingCreds.imapHost;
       const mergedImapPort = body.imapPort ?? existingCreds.imapPort;
+      const mergedCookies = body.cookie ? parseCookiePairs(body.cookie) : existingCreds.cookieNormalized;
 
-      if (mergedUsername || mergedPassword || mergedEmail || mergedEmailPassword) {
+      if (mergedUsername || mergedPassword || mergedEmail || mergedEmailPassword || mergedCookies) {
         data.sessionData = encrypt(JSON.stringify({
           ...existingCreds,
           username: mergedUsername,
@@ -1048,7 +1009,8 @@ export async function accountFarmRoutes(app: FastifyInstance) {
           emailOAuthClientId: body.emailOAuthClientId || existingCreds.emailOAuthClientId,
           imapHost: mergedImapHost,
           imapPort: mergedImapPort,
-          loginStatus: existingCreds.loginStatus ?? 'needs_login',
+          cookieNormalized: mergedCookies,
+          loginStatus: body.cookie ? 'cookie_ready' : (existingCreds.loginStatus ?? 'needs_login'),
         }));
       }
     } else {
@@ -1061,6 +1023,64 @@ export async function accountFarmRoutes(app: FastifyInstance) {
     if (!updated.count) return reply.status(404).send({ error: 'Account not found' });
     logger.info({ accountId: id, authMethod: body.authMethod }, 'Account credentials updated');
     return reply.send({ updated: true, authMethod: body.authMethod, ...(credNote ? { note: credNote } : {}) });
+  });
+
+  // ── Store device-account cookies (skip auto-login on the board) ───────────
+
+  const DeviceCookieBody = z.object({
+    cookieNormalized: z.record(z.string()),
+    platform: z.enum(['tiktok', 'instagram']).optional(),
+  });
+
+  /** Имя cookie по RFC 6265 — мусор из ручной вставки в базу платы не пускаем. */
+  const COOKIE_NAME_RE = /^[A-Za-z0-9_.\-]{1,80}$/;
+  const pickValidCookies = (raw: Record<string, string>) => Object.fromEntries(
+    Object.entries(raw)
+      .map(([name, value]) => [name.trim(), String(value ?? '').trim()] as const)
+      .filter(([name, value]) => COOKIE_NAME_RE.test(name) && value.length > 0 && value.length <= 8192),
+  );
+
+  app.post('/social-accounts/:id/cookies', async (request, reply) => {
+    const { tenantId } = request.user;
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const body = DeviceCookieBody.parse(request.body);
+
+    const account = await db.socialAccount.findFirst({
+      where: { id, tenantId, deletedAt: null },
+      select: { id: true, platform: true, authMethod: true, deviceId: true, sessionData: true },
+    });
+    if (!account) return reply.status(404).send({ error: 'Account not found' });
+    if (account.authMethod !== 'device') {
+      return reply.status(400).send({ error: 'Cookies can only be stored for device-auth accounts' });
+    }
+    if (!account.deviceId) {
+      return reply.status(400).send({ error: 'Account must be bound to a device first' });
+    }
+
+    let existing: Record<string, unknown> = {};
+    if (account.sessionData) {
+      try {
+        const parsed = JSON.parse(decrypt(account.sessionData) || '{}');
+        if (parsed && typeof parsed === 'object') existing = parsed as Record<string, unknown>;
+      } catch {
+        existing = {};
+      }
+    }
+
+    const cookies = pickValidCookies(body.cookieNormalized ?? {});
+    if (!Object.keys(cookies).length) {
+      return reply.status(400).send({ error: 'Не найдено ни одной пары name=value с допустимым именем cookie' });
+    }
+
+    const merged = { ...existing, ...cookies, loginStatus: 'cookie_ready' };
+    const updated = await db.socialAccount.updateMany({
+      where: { id, tenantId, deletedAt: null },
+      data: { sessionData: encrypt(JSON.stringify(merged)) },
+    });
+    if (!updated.count) return reply.status(404).send({ error: 'Account not found' });
+
+    logger.info({ accountId: id, platform: account.platform, keys: Object.keys(cookies).length }, 'Device cookies stored');
+    return reply.send({ updated: true, stored: Object.keys(cookies).length, account: { platform: account.platform, deviceId: account.deviceId } });
   });
 
   // ── Auto-Login on Phone Farm Board ────────────────────────────────────────
@@ -1095,6 +1115,48 @@ export async function accountFarmRoutes(app: FastifyInstance) {
 
     const username = creds.username || account.accountName;
     const password = creds.password;
+
+    // Bought accounts: a stored cookie jar is enough — no password, 2FA or captcha screen.
+    const storedCookies: Record<string, string> | undefined =
+      creds.cookieNormalized && typeof creds.cookieNormalized === 'object'
+        ? (Object.fromEntries(
+            Object.entries(creds.cookieNormalized as Record<string, unknown>)
+              .filter(([k, v]) => k && typeof v === 'string' && v.length > 0),
+          ) as Record<string, string>)
+        : undefined;
+    if (storedCookies && Object.keys(storedCookies).length) {
+      try {
+        const applied = await deviceAgentClient.applyCookies({
+          deviceId: account.deviceId,
+          platform: account.platform as 'tiktok' | 'instagram',
+          cookies: storedCookies,
+        });
+        if (applied.ok) {
+          const updatedCreds = {
+            ...creds,
+            lastLoginAt: new Date().toISOString(),
+            loginStatus: 'logged_in',
+            lastLoginError: undefined,
+          };
+          await db.socialAccount.updateMany({
+            where: { id, tenantId, deletedAt: null },
+            data: {
+              sessionData: encrypt(JSON.stringify(updatedCreds)),
+              lastError: null,
+              healthScore: Math.max(account.healthScore, 70),
+            },
+          });
+          return reply.send({
+            ...applied,
+            ok: true,
+            detail: `Вход по загруженным cookie без подтверждений (cookie: ${applied.applied ?? 0}, shared_prefs: ${applied.prefsUpdated ?? 0})`,
+          });
+        }
+        logger.warn({ accountId: id, detail: applied.detail }, 'Cookie substitution failed — falling back to password login');
+      } catch (err: unknown) {
+        logger.warn({ accountId: id, err: describeDeviceAgentError(err) }, 'Cookie substitution request failed — falling back to password login');
+      }
+    }
 
     try {
       const loginRes = await deviceAgentClient.loginAccount({
