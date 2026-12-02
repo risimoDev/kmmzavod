@@ -7,6 +7,7 @@
 #  Опции:
 #    --no-build      Не пересобирать образы (только перезапустить)
 #    --no-cache      Собрать образы без использования кэша
+#    --reuse-media-images  Переиспользовать проверенные образы editor и video-processor
 #    --no-migrate    Не применять миграции
 #    --service NAME  Пересобрать только один сервис (api | web | orchestrator...)
 #    --create-admin  Создать администратора после деплоя
@@ -43,6 +44,7 @@ sql_escape() {
 # ── Параметры ────────────────────────────────────────────────────────────────
 DO_BUILD=true
 BUILD_OPTIONS=()
+REUSE_MEDIA_IMAGES=false
 DO_MIGRATE=true
 SINGLE_SERVICE=""
 CREATE_ADMIN=false
@@ -52,6 +54,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --no-build)    DO_BUILD=false ;;
     --no-cache)    BUILD_OPTIONS=(--no-cache) ;;
+    --reuse-media-images) REUSE_MEDIA_IMAGES=true ;;
     --no-migrate)  DO_MIGRATE=false ;;
     --service)     SINGLE_SERVICE="$2"; shift ;;
     --create-admin) CREATE_ADMIN=true ;;
@@ -62,6 +65,7 @@ while [[ $# -gt 0 ]]; do
 
   --no-build       Не пересобирать Docker образы
   --no-cache       Собрать без использования кэша
+  --reuse-media-images  Использовать рабочие editor и video-processor. Остальные собрать по одному.
   --no-migrate     Не применять миграции БД
   --service NAME   Обновить только один сервис (api|web|orchestrator|video-processor)
   --create-admin   Создать admin-пользователя
@@ -79,6 +83,10 @@ HELP
   esac
   shift
 done
+
+if $REUSE_MEDIA_IMAGES && { ! $DO_BUILD || $DO_ROLLBACK || [[ -n "$SINGLE_SERVICE" || ${#BUILD_OPTIONS[@]} -ne 0 ]]; }; then
+  error "--reuse-media-images требует обычного деплоя без --service, --no-build, --no-cache и --rollback"
+fi
 
 # ── Путь к репозиторию ───────────────────────────────────────────────────────
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -204,17 +212,81 @@ docker compose ps --format "table {{.Service}}\t{{.Status}}" 2>/dev/null || dock
 # =============================================================================
 # 3. Сборка Docker образов
 # =============================================================================
+reuse_media_and_build() {
+  local current plan service container running_id release_id running_settings expected_settings untracked i
+  local -a plan_lines media_ids
+  local media_services=(editor video-processor)
+  [ -s .deploy-release.current ] || error "Нужен маркер текущего релиза для переиспользования образов"
+  current=$(<.deploy-release.current)
+  [[ "$current" =~ ^[0-9a-f]{40}$ ]] || error "Некорректный маркер текущего релиза"
+  git diff --quiet "$current" "$KMM_RELEASE_SHA" -- docker-compose.yml apps/editor apps/video-processor ||
+    error "Compose или исходники медиа-сервисов изменились. Требуется обычная сборка."
+  untracked=$(git ls-files --others --exclude-standard -- apps/editor apps/video-processor) ||
+    error "Не удалось проверить каталоги медиа-сервисов"
+  [[ -z "$untracked" ]] || error "В каталогах медиа-сервисов есть незакоммиченные файлы"
+  command -v python3 >/dev/null || error "Для проверки конфигурации нужен python3"
+  plan=$(docker compose config --format json | python3 -c '
+import json
+import sys
+
+services = json.load(sys.stdin)["services"]
+environment = services["editor"]["environment"]
+for key in ("HF_ENDPOINT", "WHISPER_MODEL"):
+    print(f"{key}={environment[key]}")
+for name, service in services.items():
+    if "build" in service and name not in ("editor", "video-processor"):
+        print(name)
+') || error "Не удалось получить список сборки медиа-режима"
+  mapfile -t plan_lines <<< "$plan"
+  (( ${#plan_lines[@]} >= 3 )) || error "Compose не вернул сервисы для сборки"
+  printf -v expected_settings '%s\n%s' "${plan_lines[0]}" "${plan_lines[1]}"
+
+  for service in "${media_services[@]}"; do
+    container=$(docker compose ps -q "$service") || error "Не удалось проверить контейнер $service"
+    [[ -n "$container" ]] || error "Нет работающего контейнера $service"
+    running_id=$(docker container inspect --format '{{.Image}}' "$container") ||
+      error "Не удалось проверить образ $service"
+    release_id=$(docker image inspect --format '{{.Id}}' "kmmzavod-$service:$current") ||
+      error "Образ $service для текущего релиза недоступен"
+    [[ "$running_id" == "$release_id" ]] || error "Контейнер $service запущен с другим образом"
+    if [[ "$service" == editor ]]; then
+      running_settings=$(docker container inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$container" |
+        grep -E '^(HF_ENDPOINT|WHISPER_MODEL)=' | sort) || error "Не удалось проверить конфигурацию Whisper"
+      [[ "$running_settings" == "$expected_settings" ]] ||
+        error "Настройки Whisper изменились. Требуется обычная сборка."
+    fi
+    media_ids+=("$running_id")
+  done
+  for i in "${!media_services[@]}"; do
+    service=${media_services[i]}
+    docker image tag "${media_ids[i]}" "kmmzavod-$service:$KMM_RELEASE_SHA" || return 1
+    info "Переиспользован текущий образ $service"
+  done
+  for service in "${plan_lines[@]:2}"; do
+    info "Сборка $service"
+    docker compose build "$service" || return 1
+  done
+}
+
+build_release() {
+  if $REUSE_MEDIA_IMAGES; then
+    reuse_media_and_build
+  else
+    docker compose --parallel "${COMPOSE_PARALLEL_LIMIT:-1}" build "${BUILD_OPTIONS[@]}"
+  fi
+}
+
 if $DO_BUILD; then
   header "3/6 · Сборка Docker образов"
 
   if [ -n "$SINGLE_SERVICE" ]; then
     info "Сборка только: ${BOLD}$SINGLE_SERVICE${RESET}"
     BUILD_OPTIONS+=("$SINGLE_SERVICE")
-  else
+  elif ! $REUSE_MEDIA_IMAGES; then
     info "Сборка всех сервисов..."
   fi
 
-  if ! docker compose --parallel "${COMPOSE_PARALLEL_LIMIT:-1}" build "${BUILD_OPTIONS[@]}"; then
+  if ! build_release; then
     docker_root="$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)"
     storage_paths=("$REPO_ROOT")
     for storage in "$docker_root" /var/lib/containerd; do
@@ -291,7 +363,9 @@ else
   # nginx, farm-proxy-relay, ...) — без явного списка, чтобы новые сервисы не выпадали
   # из деплоя. Сервисы под profiles (publisher) стартуют только если профиль включён
   # через COMPOSE_PROFILES.
-  docker compose up -d --remove-orphans --wait
+  up_options=()
+  if $REUSE_MEDIA_IMAGES; then up_options+=(--no-build); fi
+  docker compose up -d --remove-orphans --wait "${up_options[@]}"
   if [ -s .deploy-release.current ] && [ "$(cat .deploy-release.current)" != "$KMM_RELEASE_SHA" ]; then
     cp -- .deploy-release.current .deploy-release.previous
   fi
