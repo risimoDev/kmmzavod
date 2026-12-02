@@ -166,7 +166,11 @@ if builder=$(docker buildx inspect default 2>/dev/null) && grep -Eq '^Driver:[[:
   prune_help=$(docker buildx prune --help)
   if [[ "$prune_help" == *--max-used-space* ]]; then
     prune_options=(--max-used-space 8gb)
-    printf 'Цель для кэша локального BuildKit: до 8 ГБ.\n'
+    printf 'Цель для кэша BuildKit, не разделяемого с образами: до 8 ГБ.\n'
+    if [[ "$prune_help" == *--min-free-space* ]]; then
+      prune_options+=(--min-free-space 10gb)
+      printf 'При нехватке места BuildKit постарается довести свободное место до 10 ГБ.\n'
+    fi
   else
     prune_options=(--filter until=24h)
     printf 'Локальный BuildKit: очищаются доступные записи старше 24 часов.\n'
@@ -192,5 +196,6 @@ if ((${#prune_options[@]})); then
 fi
 heading 'Место и состояние сервисов после очистки'
 disk_space
+docker system df || failed=1
 docker compose -f docker-compose.yml ps || failed=1
 exit "$failed"
