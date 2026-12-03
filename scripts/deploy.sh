@@ -213,7 +213,7 @@ docker compose ps --format "table {{.Service}}\t{{.Status}}" 2>/dev/null || dock
 # 3. Сборка Docker образов
 # =============================================================================
 reuse_media_and_build() {
-  local current plan service container running_id release_id running_settings expected_settings untracked i
+  local current plan bake_plan service_plan service container running_id release_id running_settings expected_settings untracked i
   local -a plan_lines media_ids
   local media_services=(editor video-processor)
   [ -s .deploy-release.current ] || error "Нужен маркер текущего релиза для переиспользования образов"
@@ -240,6 +240,7 @@ for name, service in services.items():
   mapfile -t plan_lines <<< "$plan"
   (( ${#plan_lines[@]} >= 3 )) || error "Compose не вернул сервисы для сборки"
   printf -v expected_settings '%s\n%s' "${plan_lines[0]}" "${plan_lines[1]}"
+  bake_plan=$(docker compose build --print) || error "Не удалось получить план сборки Buildx"
 
   for service in "${media_services[@]}"; do
     container=$(docker compose ps -q "$service") || error "Не удалось проверить контейнер $service"
@@ -263,8 +264,17 @@ for name, service in services.items():
     info "Переиспользован текущий образ $service"
   done
   for service in "${plan_lines[@]:2}"; do
+    # Compose can add runtime dependencies to a single-service build. Provide Bake only the chosen target.
+    service_plan=$(python3 -c '
+import json
+import sys
+
+service = sys.argv[1]
+target = json.load(sys.stdin)["target"][service]
+print(json.dumps({"target": {service: target}}))
+' "$service" <<< "$bake_plan") || return 1
     info "Сборка $service"
-    docker compose build "$service" || return 1
+    printf '%s\n' "$service_plan" | docker buildx bake --load --file - "$service" || return 1
   done
 }
 
