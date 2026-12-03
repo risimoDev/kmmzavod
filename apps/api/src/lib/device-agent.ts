@@ -511,6 +511,14 @@ export const deviceAgentClient = {
     return agentPost('/device/apps/install', opts, { timeout: 600_000 });
   },
 
+  async uploadPhoto(deviceId: string, photo: Buffer): Promise<{ path: string; scanRequested: boolean }> {
+    return agentPost(`/device/${encodeURIComponent(deviceId)}/photos`, photo, {
+      headers: { 'Content-Type': 'application/vnd.kmmzavod.board-photo' },
+      maxRedirects: 0,
+      timeout: 130_000,
+    });
+  },
+
   async uploadAndInstallApk(opts: {
     fileData: Buffer | NodeJS.ReadableStream;
     filename?: string;

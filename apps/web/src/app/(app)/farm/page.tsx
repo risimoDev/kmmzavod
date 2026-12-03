@@ -2079,6 +2079,107 @@ function ModalActions({ onCancel, onConfirm, loading, disabled, confirmLabel }: 
 
 // ── Physical Phone Farm (Motherboard Rack) Tab ──────────────────────────────
 
+function BoardPhotoModal({ devices, onClose }: { devices: FarmDevice[]; onClose: () => void }) {
+  const [deviceId, setDeviceId] = useState("");
+  const [files, setFiles] = useState<File[]>([]);
+  const [progress, setProgress] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [results, setResults] = useState<Array<{ name: string; error?: string; scanRequested?: boolean }>>([]);
+  const onlineDevices = devices.filter((device) => device.online);
+  const canSend = files.length > 0 && onlineDevices.some((device) => device.deviceId === deviceId);
+  const close = () => { if (!progress) onClose(); };
+
+  const selectFiles = (selected: FileList | null) => {
+    const next = Array.from(selected ?? []);
+    setResults([]);
+    if (next.length > 10 || next.some((file) => !file.size || file.size > 8 * 1024 * 1024)) {
+      setFiles([]);
+      setError("Выберите до 10 непустых фото, каждое до 8 МБ.");
+      return;
+    }
+    setFiles(next);
+    setError(null);
+  };
+
+  const send = async () => {
+    if (!canSend || progress) return;
+    setResults([]);
+    const failed: File[] = [];
+    for (const [index, file] of files.entries()) {
+      setProgress(`Отправляется фото ${index + 1} из ${files.length}`);
+      let result: (typeof results)[number];
+      try {
+        const uploaded = await accountFarmApi.uploadBoardPhoto(deviceId, file);
+        result = { name: file.name, scanRequested: uploaded.scanRequested };
+      } catch (error) {
+        failed.push(file);
+        result = { name: file.name, error: error instanceof Error ? error.message : "Ошибка загрузки" };
+      }
+      setResults((previous) => [...previous, result]);
+    }
+    setFiles(failed);
+    setProgress(null);
+  };
+
+  return (
+    <Modal title="Загрузить фото на плату" onClose={close}>
+      <label className="block space-y-1 text-sm text-text-secondary">
+        <span>Плата</span>
+        <select
+          className="h-9 w-full rounded-md border border-border bg-surface-0 px-2 text-sm text-text-primary"
+          value={deviceId}
+          disabled={!!progress || onlineDevices.length === 0}
+          onChange={(event) => {
+            setDeviceId(event.target.value);
+            setResults([]);
+          }}
+        >
+          <option value="">{onlineDevices.length ? "Выберите плату" : "Нет подключённых плат"}</option>
+          {onlineDevices.map((device) => (
+            <option key={device.deviceId} value={device.deviceId}>
+              {device.name || device.model} · {device.deviceId}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="block space-y-1 text-sm text-text-secondary">
+        <span>JPEG, PNG или WebP. До 10 фото по 8 МБ.</span>
+        <input
+          className="block w-full text-sm"
+          type="file"
+          accept="image/jpeg,image/png,image/webp,.jpeg,.jpg,.png,.webp"
+          multiple
+          disabled={!!progress}
+          onChange={(event) => {
+            selectFiles(event.target.files);
+            event.target.value = "";
+          }}
+        />
+      </label>
+      {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+      {files.length > 0 && !progress && (
+        <ul aria-label="Фото к отправке" className="max-h-24 space-y-1 overflow-auto break-words text-xs text-text-secondary">
+          {files.map((file, index) => <li key={index}>{file.name}</li>)}
+        </ul>
+      )}
+      {progress && <p role="status" className="text-xs text-text-secondary">{progress}</p>}
+      {results.length > 0 && (
+        <ul aria-live="polite" className="max-h-48 space-y-1 overflow-auto break-words text-xs">
+          {results.map((result, index) => (
+            <li key={index} className={result.error ? "text-danger" : "text-text-secondary"}>
+              {result.name} · {result.error || (result.scanRequested ? "Сохранено в Pictures/KMMZAVOD" : "Сохранено. Галерея может обновиться позже.")}
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="flex justify-end gap-2">
+        <Button size="sm" variant="ghost" disabled={!!progress} onClick={close}>Закрыть</Button>
+        <Button size="sm" variant="primary" loading={!!progress} disabled={!canSend} onClick={send}>Отправить</Button>
+      </div>
+    </Modal>
+  );
+}
+
 const APK_PRESETS = [
   {
     id: 'autox',
@@ -2218,6 +2319,7 @@ function DevicesTab() {
 
   // Batch APK Installer State
   const [apkModalOpen, setApkModalOpen] = useState(false);
+  const [photoModalOpen, setPhotoModalOpen] = useState(false);
   const [apkSourceType, setApkSourceType] = useState<'preset' | 'upload' | 'url'>('preset');
   const [selectedApkPreset, setSelectedApkPreset] = useState<string>('autox');
   const [customApkUrl, setCustomApkUrl] = useState('');
@@ -3851,6 +3953,9 @@ function DevicesTab() {
           >
             📦 Пакетная установка APK
           </Button>
+          <Button size="sm" variant="outline" onClick={() => setPhotoModalOpen(true)}>
+            Загрузить фото
+          </Button>
           <Button
             size="sm"
             variant="outline"
@@ -5426,6 +5531,8 @@ function DevicesTab() {
           </div>
         </Modal>
       )}
+
+      {photoModalOpen && <BoardPhotoModal devices={devices} onClose={() => setPhotoModalOpen(false)} />}
 
       {/* ── Batch APK Installer Modal ─────────────────────────────── */}
       {apkModalOpen && (

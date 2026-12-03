@@ -31,6 +31,7 @@ const OptionalHttpUrl = z.string().trim().url().refine(isHttpUrl, 'Only http(s) 
 
 const MAX_SCRIPT_JS_CODE = 100 * 1024;
 const MAX_SCRIPT_STEPS = 500;
+const MAX_BOARD_PHOTO_BYTES = 8 * 1024 * 1024;
 
 const CreateAccountGroupBody = z.object({
   name: z.string().min(1).max(200),
@@ -2071,6 +2072,38 @@ export async function accountFarmRoutes(app: FastifyInstance) {
   };
   app.post('/devices/install-apk-file', installApkFileHandler);
   app.post('/apks/upload-and-install', installApkFileHandler);
+
+  app.post('/devices/:deviceId/photos', { config: farmControlRateLimit }, async (request, reply) => {
+    const params = z.object({ deviceId: z.string().regex(/^[A-Za-z0-9_.:\[\]%-]{1,128}$/) }).safeParse(request.params);
+    if (!params.success) return reply.code(400).send({ error: 'Некорректный номер платы' });
+    const { deviceId } = params.data;
+    if (await findForeignDeviceBinding(request.user.tenantId, [deviceId])) {
+      return reply.code(403).send({ error: 'Плата принадлежит другому рабочему пространству' });
+    }
+    if (!request.isMultipart()) return reply.code(415).send({ error: 'Прикрепите файл фотографии' });
+
+    let photo: Buffer;
+    try {
+      const upload = await request.file({ limits: { fileSize: MAX_BOARD_PHOTO_BYTES + 1, files: 1 } });
+      if (!upload) return reply.code(400).send({ error: 'Файл не передан' });
+      photo = await upload.toBuffer();
+      if (upload.file.truncated || photo.length > MAX_BOARD_PHOTO_BYTES) {
+        return reply.code(413).send({ error: 'Размер фото должен быть не больше 8 МБ' });
+      }
+      if (upload.fieldname !== 'file' || !photo.length) return reply.code(400).send({ error: 'Прикрепите непустой файл' });
+    } catch (error) {
+      if ((error as { code?: string })?.code === 'FST_REQ_FILE_TOO_LARGE') {
+        return reply.code(413).send({ error: 'Размер фото должен быть не больше 8 МБ' });
+      }
+      return reply.code(400).send({ error: 'Не удалось прочитать файл для загрузки' });
+    }
+    try {
+      return reply.code(201).send(await deviceAgentClient.uploadPhoto(deviceId, photo));
+    } catch (error) {
+      const status = deviceAgentErrorStatus(error);
+      return reply.code(status === 401 ? 502 : status).send({ error: describeDeviceAgentError(error) });
+    }
+  });
 
   const batchAppActionHandler = async (request: any, reply: any) => {
     const body = BatchAppActionBody.parse(request.body || {});

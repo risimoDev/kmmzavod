@@ -19,7 +19,8 @@ import { runDeviceWarmup } from './account-warmup';
 import { collectAccountAnalytics, collectPostMetrics } from './analytics-scrape';
 import { dumpScreen } from './ui-automation';
 import { testImapConnection, pollVerificationCode } from './imap-client';
-import { deviceMutex } from './lib/device-mutex';
+import { DeviceBusyError, deviceMutex } from './lib/device-mutex';
+import { boardPhotoExtension, MAX_BOARD_PHOTO_BYTES, saveBoardPhoto } from './board-photo';
 import crypto from 'node:crypto';
 import http from 'node:http';
 
@@ -65,6 +66,33 @@ app.setNotFoundHandler((req, reply) => {
     error: 'NotFound',
     message: `Маршрут ${req.method} ${req.url} не найден в device-agent`,
   });
+});
+
+app.addContentTypeParser('application/vnd.kmmzavod.board-photo', {
+  parseAs: 'buffer',
+  bodyLimit: MAX_BOARD_PHOTO_BYTES,
+}, (_req, body, done) => done(null, body));
+
+app.post('/device/:deviceId/photos', { bodyLimit: MAX_BOARD_PHOTO_BYTES }, async (req, reply) => {
+  const params = z.object({ deviceId: z.string().regex(/^[A-Za-z0-9_.:\[\]%-]{1,128}$/) }).safeParse(req.params);
+  if (!params.success || !Buffer.isBuffer(req.body)) {
+    return reply.code(400).send({ error: 'Укажите плату и передайте фото' });
+  }
+  const extension = boardPhotoExtension(req.body);
+  if (!extension) return reply.code(415).send({ error: 'Поддерживаются фото JPEG, PNG и WebP' });
+
+  const { deviceId } = params.data;
+  let release: (() => void) | undefined;
+  try {
+    release = await deviceMutex.acquire(deviceId, 10_000);
+    return reply.code(201).send(await saveBoardPhoto(adb, deviceId, req.body, extension));
+  } catch (error) {
+    if (error instanceof DeviceBusyError) return reply.code(409).send({ error: error.message });
+    logger.warn({ err: error, deviceId }, 'device-agent: photo upload failed');
+    return reply.code(502).send({ error: 'Не удалось сохранить фото. Проверьте USB-подключение и место на плате.' });
+  } finally {
+    release?.();
+  }
 });
 
 app.get('/health', async () => ({

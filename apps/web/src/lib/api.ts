@@ -969,6 +969,15 @@ export const accountFarmApi = {
       }
     ),
 
+  uploadBoardPhoto: (deviceId: string, file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    return apiFetch<{ path: string; scanRequested: boolean }>(
+      `/api/v1/farm/devices/${encodeURIComponent(deviceId)}/photos`,
+      { method: 'POST', body: form }
+    );
+  },
+
   uploadApk: (file: File) => {
     const fd = new FormData();
     fd.append('file', file);
