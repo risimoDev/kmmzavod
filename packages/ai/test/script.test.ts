@@ -104,8 +104,35 @@ const ok = (c: boolean, m: string) => console.log(c ? 'PASS' : 'FAIL', m);
   strictEqual((YASUMO_HOOK_EXAMPLES.match(/^\d+\. /gm) ?? []).length, 61);
   strictEqual(calls.every(({ body }) => body.messages[0].role === 'system'
     && body.messages[0].content.includes(YASUMO_HOOK_EXAMPLES)), true);
-  strictEqual(calls[1].body.messages[1].content.includes('до 6 слов'), true);
+  strictEqual(calls[1].body.messages[1].content.includes('около 6 слов'), true);
   strictEqual(hasDirectPromotion(opener.script), false);
+
+  const yasumoBrief = { product: 'Плойки 3', style: 'sales', seconds: 30, wps: 2.5, useYasumoHooks: true } as const;
+  const longOpening = 'Почему мы до сих пор тратим полчаса на укладку?';
+  const longHookProvider = new LlmChain([
+    { name: 'gptunnel', baseUrl: 'https://gt', apiKey: 'g', models: ['test'] },
+  ], fakeFetch(() => reply({ script: longOpening + ' ' + words(64) + '.', captions: [{ caption: 'Вопрос дня' }] })));
+  for (let i = 0; i < 3; i++) {
+    const accepted = await writeScript(longHookProvider, yasumoBrief);
+    strictEqual(accepted.hook, longOpening);
+    strictEqual(accepted.notes.some((note) => note.includes('сценарий принят')), true);
+  }
+
+  calls.length = 0;
+  const productIntro = 'Это плойка для создания волнистых локонов.';
+  const blandHookProvider = new LlmChain([
+    { name: 'gptunnel', baseUrl: 'https://gt', apiKey: 'g', models: ['test'] },
+  ], fakeFetch(() => reply({
+    script: '[curious] ' + productIntro + ' Она быстро нагревается. ' + words(60) + '.',
+    captions: [{ caption: 'Об укладке' }],
+  })));
+  const backup = await writeScript(blandHookProvider, yasumoBrief);
+  strictEqual(backup.hook, 'Прямые волосы — это скучно?');
+  strictEqual(backup.script.startsWith(backup.hook + ' [curious] ' + productIntro), true);
+  strictEqual(backup.notes.some((note) => note.includes('Хук YASUMO взят из банка')), true);
+  strictEqual(calls.length, 2);
+  strictEqual(calls[0].body.messages[0].content.includes('С первых слов назови категорию товара'), false);
+  strictEqual(calls[1].body.messages[1].content.includes('начинается с описания товара'), true);
 
   const request: Record<string, any> = {};
   const tts = await fishTts({

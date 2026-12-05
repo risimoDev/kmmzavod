@@ -167,7 +167,7 @@ export function createAutopilotProduceWorker(deps: Deps): Worker {
         const priorMontage = montageOptions(srcCfg?.montageOptions);
         const reuse = candidate
           && (priorMontage.hook ?? 'off') === (montage.hook ?? 'off')
-          && (!useYasumoHooks || srcCfg?.montageOpening == null) // force a new script after removing fixed opening lines
+          && (!useYasumoHooks || srcCfg?.yasumoHookVersion === 2)
           && nativeMontage(priorMontage) === nativeMontage(montage) ? candidate : null;
 
         let scriptText: string;
@@ -284,6 +284,7 @@ export function createAutopilotProduceWorker(deps: Deps): Worker {
               seed: seedFromId(batchId),
               pace: ap.pace,
               montageOptions: montage,
+              ...(useYasumoHooks ? { yasumoHookVersion: 2 } : {}),
               hookFirst: true,
               variantCount: 1,
               excludeRanges,

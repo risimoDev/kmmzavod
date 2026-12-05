@@ -14,7 +14,7 @@
 import { LlmChain, LlmUnavailableError } from './llm';
 import {
   countWords, firstSentence, normalizeForCompare, sanitizeForVoiceover, similarity,
-  stripEmotionTags, trimMiddle,
+  splitSentences, stripEmotionTags, trimMiddle,
 } from './text';
 import { DEFAULT_WPS, wordsFor } from './pace';
 import type { VoiceGender } from './voices';
@@ -141,11 +141,12 @@ function systemPrompt(b: ScriptBrief, words: number, min: number, max: number, h
       ? `АУДИТОРИЯ: ${b.audience}. Обращайся к ней естественно.`
       : 'АУДИТОРИЯ не указана: говори нейтрально, без «девчонки/пацаны» и обращения по полу.',
     `ДЛИНА: ролик ${b.seconds} с. Текст для произнесения — ${min}–${max} слов (цель ${words}); теги эмоций в словах не считаются.`,
-    `ХУК: первая произнесённая фраза, до ${hookWords} слов. С первых слов назови категорию товара, знакомую ситуацию или понятную пользу. Начинай сразу, без приветствия и разгона. Исключи «досмотри до конца», «вы не поверите», «нашла кое-что» и пустые обещания. Поле hook — дословная первая фраза из script без тегов.`,
+    b.useYasumoHooks ? '' : `ХУК: первая произнесённая фраза, до ${hookWords} слов. С первых слов назови категорию товара, знакомую ситуацию или понятную пользу. Начинай сразу, без приветствия и разгона. Исключи «досмотри до конца», «вы не поверите», «нашла кое-что» и пустые обещания. Поле hook — дословная первая фраза из script без тегов.`,
     'ОСНОВНАЯ ЧАСТЬ: уже следующая фраза раскрывает хук. Выбери одну главную мысль и свяжи свойство товара с пользой в конкретной ситуации. Добавь ещё одну деталь только если она помогает выбору. Каждая фраза продвигает мысль. Пиши короткими предложениями, которые легко сказать вслух.',
     ctaRule(b.nativeStory ? { type: 'none' } : b.cta),
     b.useYasumoHooks ? [
-      `YASUMO: придумай провокационную реплику, которую диктор успеет произнести в первые 3 секунды. Начни с неё сразу. Один вопрос или одно утверждение, не более ${hookWords} слов.`,
+      `YASUMO: начни с провокационной реплики, рассчитанной на первые 3 секунды. Ориентир — около ${hookWords} слов. Начни с сомнения в привычке, спорного вопроса или узнаваемой проблемы. Название товара и свойства оставь для следующих фраз.`,
+      'Первая реплика без приветствий, разгона, общих обещаний и описания товара вроде «Это плойка для локонов». Поле hook — дословная первая фраза из script без тегов.',
       'Используй примеры ниже как банк приёмов. Выбери подходящий угол и сформулируй свою реплику о теме брифа. Зацепи спорным вопросом, знакомой проблемой или неожиданным контрастом. Сразу раскрой мысль в следующей фразе.',
       'Примеры иллюстрируют форму подачи. Не бери из них рекламные призывы, ложный личный опыт, непроверенные утверждения или указания смотреть на кадр. Соблюдай правила сценария выше.',
       'Банк примеров YASUMO:',
@@ -193,6 +194,11 @@ function userPrompt(b: ScriptBrief, words: number, captions: number): string {
 
 interface RawScript { hook?: string; title?: string; script?: string; captions?: { caption?: string; hashtags?: unknown }[] }
 
+const PRODUCT_INTRO = /^(?:(?:это|эта|этот|эти)\s+\p{L}+|(?:плойка|стайлер|выпрямитель|фен)\s+(?:для|поможет|подходит|позволяет|нагревается|оснащ[её]н|созда[её]т))(?=$|[^\p{L}])/iu;
+
+// Standalone questions from the bank that do not claim a result or a personal test.
+const YASUMO_BACKUP_QUESTIONS = ['Прямые волосы — это скучно?', 'Прямые или волнистые?', 'Хочешь больше объёма?', 'Как думаете, салон или дома?'];
+
 export async function writeScript(llm: LlmChain, brief: ScriptBrief): Promise<ScriptResult> {
   const seconds = Math.max(5, Math.min(180, brief.seconds));
   const b: ScriptBrief = { ...brief, seconds, style: brief.style ?? 'blogger',
@@ -228,28 +234,36 @@ export async function writeScript(llm: LlmChain, brief: ScriptBrief): Promise<Sc
   // Repeat guard: a hook too close to a recent one gets one re-roll.
   const hook0 = firstSentence(script);
   const repeats = (hook: string) => b.avoidHooks?.some((h) => similarity(h, hook) > 0.55) ?? false;
-  const hookIssue = (hook: string): string | undefined => {
+  const openingIssue = (hook: string): string | undefined => {
+    if (b.useYasumoHooks) {
+      if (hasDirectPromotion(hook)) return 'содержит рекламный призыв';
+      if (countWords(hook) < 2) return 'не содержит полноценной реплики';
+      if (PRODUCT_INTRO.test(hook)) return 'начинается с описания товара';
+    }
     if (b.mode !== 'fit' && repeats(hook)) return 'слишком похож на прошлые';
-    const words = countWords(hook);
-    if (b.useYasumoHooks && words < 2) return 'не содержит полноценной реплики';
-    if (words > hookWords) return `длиннее ${hookWords} слов`;
-    if (/^(?:привет|всем привет|досмотри(?:те)? до конца|вы не поверите|наш[её]л кое-что|нашла кое-что)(?=$|[^\p{L}])/iu.test(hook)) {
+    if (/^(?:привет|всем привет|досмотри(?:те)? до конца|вы не поверите|наш[её]л кое-что|нашла кое-что)(?=$|[^\p{L}])/iu.test(hook)
+        || (b.useYasumoHooks && /^(?:сегодня расскажу|в этом видео|давайте посмотрим|как выбрать)(?=$|[^\p{L}])/iu.test(hook))) {
       return 'начинается с шаблонной фразы';
     }
   };
+  const hookIssue = (hook: string) => openingIssue(hook) ?? (countWords(hook) > hookWords ? `длиннее ${hookWords} слов` : undefined);
   const issue = b.mode === 'fit' && !b.useYasumoHooks ? undefined : hookIssue(hook0);
   const directPromotion = b.nativeStory && hasDirectPromotion(script);
   if (issue || directPromotion) {
     try {
       const revision = [
         directPromotion ? 'Перепиши озвучку без прямого рекламного призыва, промокодов, артикула, ссылок и директа.' : '',
-        issue ? `Первая фраза «${hook0}» ${issue}. Начни с другой реплики до ${hookWords} слов, которая передаёт конкретику на слух.` : '',
+        issue && b.useYasumoHooks ? `Первая фраза «${hook0}» ${issue}. Начни с провокационного вопроса или конкретной проблемы. Характеристики товара дай после хука. Ориентир — около ${hookWords} слов.`
+          : issue ? `Первая фраза «${hook0}» ${issue}. Начни с другой реплики до ${hookWords} слов, которая передаёт конкретику на слух.` : '',
       ].filter(Boolean).join('\n');
       const again = await llm.chatJson<RawScript>(instructions,
         `${userPrompt(b, target, captionsCount)}\n${revision}`,
         { temperature: 1.0, maxTokens: 1800 });
       const s2 = sanitizeForVoiceover(String(again.data.script ?? ''));
-      const correctedHook = b.useYasumoHooks || issue ? !hookIssue(firstSentence(s2)) : true;
+      const nextHook = firstSentence(s2);
+      const correctedHook = b.useYasumoHooks ? !openingIssue(nextHook)
+        && (Boolean(openingIssue(hook0)) || directPromotion || countWords(nextHook) < countWords(hook0))
+        : !issue || !hookIssue(nextHook);
       if (s2 && correctedHook && (!b.nativeStory || !hasDirectPromotion(s2))) {
         raw = again.data;
         script = s2;
@@ -259,14 +273,26 @@ export async function writeScript(llm: LlmChain, brief: ScriptBrief): Promise<Sc
     } catch { /* keep the first answer */ }
   }
 
+  if (b.useYasumoHooks) {
+    const opening = firstSentence(script);
+    const problem = openingIssue(opening);
+    if (problem) {
+      const hairStyling = /плойк|стайлер|укладк|локон|волос/iu.test(`${b.product} ${b.productInfo ?? ''}`);
+      if (hairStyling) {
+        const question = YASUMO_BACKUP_QUESTIONS.find((hook) => !repeats(hook)) ?? YASUMO_BACKUP_QUESTIONS[0];
+        const introDescribesProduct = PRODUCT_INTRO.test(opening) && !hasDirectPromotion(opening);
+        script = [question, ...(introDescribesProduct ? [script] : splitSentences(script).slice(1))].join(' ');
+        notes.push(`Хук YASUMO взят из банка: «${question}» (первая реплика ${problem})`);
+      } else {
+        notes.push(`Хук YASUMO ${problem}; сохранена реплика модели`);
+      }
+    } else if (countWords(opening) > hookWords) {
+      notes.push(`Хук YASUMO длиннее ориентира в ${hookWords} слов; сценарий принят`);
+    }
+  }
   if (b.nativeStory && hasDirectPromotion(script)) {
     throw new Error('В озвучке найден прямой рекламный призыв. Сгенерируйте сценарий ещё раз.');
   }
-  const hookError = b.useYasumoHooks ? hookIssue(firstSentence(script)) : undefined;
-  if (hookError) {
-    throw new Error(`Хук YASUMO ${hookError}. Сгенерируйте сценарий ещё раз.`);
-  }
-
   // Length guard: one corrective round-trip, then a structural trim.
   let words = countWords(script);
   if (words < min || words > max) {
