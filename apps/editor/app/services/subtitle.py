@@ -196,7 +196,7 @@ def _karaoke_text(line: SubLine, style: str = "tiktok") -> str:
 
 
 def generate_ass(lines: list[SubLine], out_path: str, width: int, height: int,
-                 style: str = "tiktok") -> None:
+                 style: str = "tiktok", *, dynamic: bool = False) -> None:
     style_spec = _STYLES.get(style, _STYLES["default"])
     (fsz_frac, primary, secondary, outline, ow, bold, align, mv_frac,
      border_style, back_colour, fontname) = style_spec
@@ -206,8 +206,14 @@ def generate_ass(lines: list[SubLine], out_path: str, width: int, height: int,
     # Safe horizontal padding: at least 10% of width (108px on 1080px canvas)
     margin_h = max(50, int(width * 0.10))
 
-    karaoke = any(ln.words for ln in lines)
-    if karaoke:
+    if dynamic:
+        fontname = "Montserrat"
+        fontsize = max(14, round(min(height * 0.055, width * 0.075)))
+        primary, secondary = "&H00FFFFFF", "&H00D9D9D9"
+        bold, border_style, ow, align = -1, 1, 0, 5
+    if dynamic:
+        lines = [cue for line in lines for cue in regroup_words([line], style="tiktok")]
+    elif any(ln.words for ln in lines):
         lines = regroup_words(lines, style=style)
 
     header = (
@@ -223,14 +229,25 @@ def generate_ass(lines: list[SubLine], out_path: str, width: int, height: int,
         "OutlineColour, BackColour, Bold, Italic, BorderStyle, Outline, Shadow, "
         "Alignment, MarginL, MarginR, MarginV\n"
         f"Style: Main,{fontname},{fontsize},{primary},{secondary},{outline},{back_colour},"
-        f"{bold},0,{border_style},{ow},0,{align},{margin_h},{margin_h},{margin_v}\n\n"
+        f"{bold},0,{border_style},{ow},{2 if dynamic else 0},{align},{margin_h},{margin_h},{margin_v}\n\n"
         "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     )
 
     body = []
-    for ln in lines:
+    fonts = ("Montserrat", "Roboto", "PT Serif")
+    scales = (1.0, 0.84, 1.12)
+    for i, ln in enumerate(lines):
         if ln.end <= ln.start:
+            continue
+
+        if dynamic:
+            size = round(fontsize * scales[i % len(scales)])
+            body_text = _wrap_line_fallback(_esc(ln.text), 20)
+            if body_text:
+                text = (f"{{\\pos({width // 2},{round(height * 0.58)})"
+                        f"\\fn{fonts[i % len(fonts)]}\\fs{size}}}{body_text}")
+                body.append(f"Dialogue: 0,{_ts(ln.start)},{_ts(ln.end)},Main,,0,0,0,,{text}")
             continue
 
         tr = _traits(style)

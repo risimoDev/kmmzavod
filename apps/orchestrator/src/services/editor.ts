@@ -150,6 +150,7 @@ export const editorService = {
     variantCount?: number;
     pace?: EditPace;
     hookFirst?: boolean;
+    transition?: 'auto' | 'cut' | 'animated';
     /** Per source (aligned to sourceUrls): already-used [start, end] ranges. */
     excludeRanges?: [number, number][][];
     /** Per source: reusable previous analysis (null = analyse). */
@@ -169,6 +170,7 @@ export const editorService = {
       variant_count: opts.variantCount ?? 1,
       pace: opts.pace ?? 'normal',
       hook_first: opts.hookFirst ?? true,
+      transition: opts.transition ?? 'auto',
       exclude_ranges: opts.excludeRanges ?? [],
       cached_analyses: opts.cachedAnalyses ?? [],
     }, { timeout: 1_800_000 }); // analysis (Whisper on long sources) can be slow
@@ -191,6 +193,9 @@ export const editorService = {
     smartCrop: boolean;
     audioMode: EditAudioMode;
     subtitleStyle: string;
+    dynamicSubtitles?: boolean;
+    transition?: 'auto' | 'cut' | 'animated';
+    trimVoiceIntro?: boolean;
     voiceoverUrl?: string | null;
     bgmUrl?: string | null;
     geometry?: EditGeometry;
@@ -209,6 +214,9 @@ export const editorService = {
       smart_crop: opts.smartCrop,
       audio_mode: opts.audioMode,
       subtitle_style: opts.subtitleStyle,
+      dynamic_subtitles: opts.dynamicSubtitles ?? false,
+      transition: opts.transition ?? 'auto',
+      trim_voice_intro: opts.trimVoiceIntro ?? false,
       voiceover_url: opts.voiceoverUrl ?? null,
       bgm_url: opts.bgmUrl ?? null,
       geometry: opts.geometry ?? null,

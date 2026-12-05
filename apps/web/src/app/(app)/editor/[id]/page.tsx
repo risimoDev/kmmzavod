@@ -18,6 +18,7 @@ import {
 import { cn } from "@/lib/utils";
 import { PACES, PRODUCTS, montageOptions, productOf } from "@/components/editor/products";
 import { AiStudio } from "@/components/editor/AiStudio";
+import { MontageSettings } from "@/components/editor/MontageSettings";
 import {
   editorApi,
   type EditPace,
@@ -26,6 +27,7 @@ import {
   type EditOutput,
   type EdlSubtitleLine,
   type FishAudioVoice,
+  type MontageOptions,
 } from "@/lib/api";
 
 const SUBTITLE_STYLES = [
@@ -458,6 +460,7 @@ export default function EditorProjectDetailPage() {
   const [showAiStudio, setShowAiStudio] = useState(false);
   const [showSafeZones, setShowSafeZones] = useState(false);
   const [geometryNotice, setGeometryNotice] = useState(false);
+  const [montageError, setMontageError] = useState<string | null>(null);
   const [uniqCopies, setUniqCopies] = useState(5);
   const [uniqStealth, setUniqStealth] = useState<"standard" | "maximum">("maximum");
   const [sending, setSending] = useState(false);
@@ -467,6 +470,21 @@ export default function EditorProjectDetailPage() {
     setProject({ ...project, geometry });
     setGeometryNotice(true);
     await editorApi.patchProject(id, { geometry }).catch(() => {});
+  }
+
+  async function changeMontageSettings(montageSettings: MontageOptions) {
+    setBusy(true);
+    setMontageError(null);
+    try {
+      await editorApi.patchProject(id, { config: { montageOptions: montageSettings } });
+      setProject((current) => current && ({
+        ...current, config: { ...current.config, montageOptions: montageSettings },
+      }));
+    } catch (err) {
+      setMontageError(err instanceof Error ? err.message : "Не удалось сохранить настройки монтажа");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function changeTargetClipCount(targetClipCount: number) {
@@ -655,12 +673,14 @@ export default function EditorProjectDetailPage() {
 
   const included = useMemo(() => project?.clips.filter((c) => c.included) ?? [], [project]);
   const totalSec = useMemo(() => included.reduce((a, c) => a + clipDuration(c), 0), [included]);
+  const montageSettings = (project?.config?.montageOptions as MontageOptions | undefined) ?? {};
+  const hasSubtitles = montageSettings.dynamicSubtitles === true || (project?.subtitleStyle ?? "none") !== "none";
   // Субтитры включены, но ни у одного клипа нет распознанных фраз → Whisper не
   // отработал или в видео нет речи. Показываем точную причину из анализа.
   const noTranscript = useMemo(() =>
-    project != null && project.subtitleStyle !== "none" && project.clips.length > 0 &&
+    project != null && hasSubtitles && project.clips.length > 0 &&
     project.clips.every((c) => (c.edl?.subtitles ?? []).length === 0 && !c.transcriptSnippet),
-  [project]);
+  [project, hasSubtitles]);
   const transcriptError = useMemo(() =>
     project?.sources.map((s) => s.analysis?.transcript_error).find(Boolean) ?? null,
   [project]);
@@ -698,8 +718,9 @@ export default function EditorProjectDetailPage() {
             <Badge variant="outline">{project.aspect}</Badge>
             <Badge variant="outline">~{Math.round(Number(project.targetClipSeconds))}с</Badge>
             {project.geometry === "highlights" && <Badge variant="outline">{project.targetClipCount} клип.</Badge>}
-            <Badge variant={project.subtitleStyle !== "none" ? "brand" : "outline"}>
-              {project.subtitleStyle !== "none" ? `субтитры · ${project.subtitleStyle}` : "без субтитров"}
+            <Badge variant={hasSubtitles ? "brand" : "outline"}>
+              {montageSettings.dynamicSubtitles ? "динамические субтитры"
+                : hasSubtitles ? `субтитры · ${project.subtitleStyle}` : "без субтитров"}
             </Badge>
             <Badge variant="outline">{project.audioMode === "keep" ? "ориг. звук" : "озвучка"}</Badge>
             {project.smartCrop && <Badge variant="outline">smart-crop</Badge>}
@@ -866,6 +887,9 @@ export default function EditorProjectDetailPage() {
           </div>
         </div>
 
+        <MontageSettings value={montageSettings}
+          onChange={changeMontageSettings} disabled={busy || isWorking} />
+        {montageError && <p role="alert" className="text-xs text-danger">{montageError}</p>}
         {showAiStudio && <AiStudio project={project} onChanged={load} />}
 
         {project.status === "failed" && project.error && (

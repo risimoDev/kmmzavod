@@ -13,6 +13,7 @@ import { db } from '../lib/db';
 import { FISH_VOICES, VOICE_ID_RE, fishGetVoice, voiceById } from '@kmmzavod/ai';
 import { aiStatus, getFishConfig } from '../lib/ai';
 import { logger } from '../logger';
+import { montageOptionsSchema } from '../lib/montage';
 import { config } from '../config';
 import { assertOwnStorageKey } from '../lib/storage-keys';
 import { deviceAgentClient } from '../lib/device-agent';
@@ -40,6 +41,7 @@ const Shape = z.object({
   // Several styles → one is picked at random for every montage (never twice in a row).
   subtitleStyles: z.array(z.string().max(40)).max(30).transform((l) => [...new Set(l)]).default([]),
   smartCrop: z.boolean().default(true),
+  montageOptions: montageOptionsSchema.optional(),
   bgmKeys: z.array(z.string().max(500)).max(50).default([]),
   // AI script + voice
   productInfo: z.string().max(3000).nullish(),

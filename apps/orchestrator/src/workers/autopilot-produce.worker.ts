@@ -18,6 +18,7 @@ import type { MinioStorageClient } from '@kmmzavod/storage';
 import { logger as rootLogger } from '../logger';
 import {
   writeScript, writeCaptions, fishTts, firstSentence, paceFor, voiceGender, DEFAULT_VOICE_ID, SCRIPT_STYLES,
+  montageOptions, montageVoiceSpeed, nativeMontage,
   type ScriptStyle, type CtaType, type ScriptCaption,
 } from '@kmmzavod/ai';
 import { getLlm, getFishConfig, getPaceTable, recordPace } from '../lib/ai';
@@ -130,7 +131,9 @@ export function createAutopilotProduceWorker(deps: Deps): Worker {
         const style: ScriptStyle = styles.length ? styles[seq % styles.length] : 'blogger';
         // Voice first: its gender drives grammar, its calibrated pace the length.
         const voiceId = ap.voiceIds.length ? ap.voiceIds[seq % ap.voiceIds.length] : DEFAULT_VOICE_ID;
-        const speed = Number(ap.voiceSpeed) || 1.0;
+        const montage = montageOptions(ap.montageOptions);
+        const useYasumoHooks = montage.hook === 'yasumo';
+        const speed = montageVoiceSpeed(Number(ap.voiceSpeed) || 1.0, montage);
         const paceTable = await getPaceTable();
         // Hand-typed voices are not in the catalogue: their gender comes from the tenant library.
         let narrator = voiceGender(voiceId);
@@ -143,7 +146,7 @@ export function createAutopilotProduceWorker(deps: Deps): Worker {
         }
 
         const productInfo = withArticle(ap.productInfo ?? ap.project.description ?? undefined, ap.productArticle);
-        const cta = { type: (ap.ctaType as CtaType) ?? 'article', word: ap.directWord ?? undefined };
+        const cta = { type: nativeMontage(montage) ? 'none' as const : (ap.ctaType as CtaType) ?? 'article', word: ap.directWord ?? undefined };
         const captionsCount = Math.max(1, Math.min(batch.variantCount || 1, 30));
 
         // Setting «Новый текст озвучки каждые N роликов»: reuse the newest text until it
@@ -157,7 +160,15 @@ export function createAutopilotProduceWorker(deps: Deps): Worker {
               take: scriptEvery,
             })
           : [];
-        const reuse = pickScriptReuse(prevWithScript, scriptEvery);
+        const candidate = pickScriptReuse(prevWithScript, scriptEvery);
+        const srcCfg = (candidate?.source.editProjectId
+          ? (await db.editProject.findUnique({ where: { id: candidate.source.editProjectId }, select: { config: true } }))?.config
+          : null) as Record<string, unknown> | null;
+        const priorMontage = montageOptions(srcCfg?.montageOptions);
+        const reuse = candidate
+          && (priorMontage.hook ?? 'off') === (montage.hook ?? 'off')
+          && (!useYasumoHooks || srcCfg?.montageOpening == null) // force a new script after removing fixed opening lines
+          && nativeMontage(priorMontage) === nativeMontage(montage) ? candidate : null;
 
         let scriptText: string;
         let scriptHook: string | undefined;
@@ -166,9 +177,6 @@ export function createAutopilotProduceWorker(deps: Deps): Worker {
         let aiModelUsed: string;
         let scriptStyle: string = style;
         if (reuse) {
-          const srcCfg = (reuse.source.editProjectId
-            ? (await db.editProject.findUnique({ where: { id: reuse.source.editProjectId }, select: { config: true } }))?.config
-            : null) as Record<string, unknown> | null;
           scriptText = reuse.source.script!;
           scriptStyle = reuse.source.scriptStyle ?? style;
           scriptHook = typeof srcCfg?.scriptHook === 'string' ? srcCfg.scriptHook : undefined;
@@ -194,6 +202,7 @@ export function createAutopilotProduceWorker(deps: Deps): Worker {
 
           // No template fallback: without a working LLM the batch fails loudly
           // instead of publishing a generic script to the farm.
+          const recentHooks = recent.map((r) => firstSentence(r.script!));
           const script = await writeScript(await getLlm(), {
             product: ap.project.name,
             productInfo,
@@ -202,7 +211,9 @@ export function createAutopilotProduceWorker(deps: Deps): Worker {
             wps: paceFor(paceTable, voiceId, speed),
             narrator,
             cta,
-            avoidHooks: recent.map((r) => firstSentence(r.script!)),
+            avoidHooks: recentHooks,
+            useYasumoHooks,
+            nativeStory: nativeMontage(montage),
             captionsCount,
             allowTemplate: false,
           });
@@ -221,6 +232,7 @@ export function createAutopilotProduceWorker(deps: Deps): Worker {
         let voiceoverKey: string;
         let voiceDuration: number;
         const reusableAudio = reuse && reuse.source.voiceId === voiceId && reuse.source.voiceoverKey
+          && srcCfg?.voiceSpeed === speed && Boolean(priorMontage.expressiveVoice) === Boolean(montage.expressiveVoice)
           && Number(reuse.source.voiceDuration) > 0 && (await storage.exists(reuse.source.voiceoverKey))
           ? { key: reuse.source.voiceoverKey, duration: Number(reuse.source.voiceDuration) }
           : null;
@@ -228,7 +240,7 @@ export function createAutopilotProduceWorker(deps: Deps): Worker {
           voiceoverKey = reusableAudio.key;
           voiceDuration = reusableAudio.duration;
         } else {
-          const tts = await fishTts(await getFishConfig(), { text: scriptText, voiceId, speed });
+          const tts = await fishTts(await getFishConfig(), { text: scriptText, voiceId, speed, expressive: montage.expressiveVoice });
           voiceoverKey = `tenants/${ap.tenantId}/autopilot/${ap.id}/${batchId}/voiceover.mp3`;
           await storage.uploadBuffer(voiceoverKey, tts.audio, { contentType: 'audio/mpeg' });
           await recordPace(voiceId, speed, tts.words, tts.durationSec);
@@ -271,11 +283,13 @@ export function createAutopilotProduceWorker(deps: Deps): Worker {
               // Variety: a per-batch seed + fragments earlier montages used.
               seed: seedFromId(batchId),
               pace: ap.pace,
+              montageOptions: montage,
               hookFirst: true,
               variantCount: 1,
               excludeRanges,
               voiceoverKey: voiceoverKey,
               voiceId,
+              voiceSpeed: speed,
               voiceoverText: scriptText,
               productInfo: ap.productInfo ?? undefined,
               ...(bgmKey ? { bgmKey } : {}),

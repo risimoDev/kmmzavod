@@ -15,6 +15,7 @@
  * the same file.
  */
 import type { Queue } from 'bullmq';
+import { montageOptions, preserveMontage } from '@kmmzavod/ai';
 import {
   QUEUES,
   type AutopilotProducePayload,
@@ -226,6 +227,7 @@ async function startUniquify(deps: AutopilotLoopDeps, ap: Autopilot, batchId: st
         targetPlatforms: ap.platforms,
         config: {
           mode: 'preserve_context',
+          preserveMontage: preserveMontage(montageOptions(cfg.montageOptions)),
           stealthLevel: ap.stealthLevel === 'standard' ? 'standard' : 'maximum',
           enableSubtitles: false,
           enableBgm: false,

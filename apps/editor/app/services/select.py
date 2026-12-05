@@ -503,10 +503,11 @@ def build_mix_variants(
     sources: list[SourceAnalysis], *, target_seconds: float, variant_count: int = 1,
     seed: int | None = None, pace: str = "normal", keep_audio: bool = True,
     hook_first: bool = True, exclude_ranges: list[list[tuple[float, float]]] | None = None,
+    overlap_transitions: bool = True,
 ) -> list[EdlClip]:
     """K distinct montages of ~target_seconds from all sources (see notes above)."""
     min_b, max_b = PACE_RANGES.get(str(getattr(pace, "value", pace)), PACE_RANGES["normal"])
-    transitions = not keep_audio
+    transitions = overlap_transitions and not keep_audio
     td = TRANSITION_SEC if transitions else 0.0
     excl = exclude_ranges or []
 
@@ -673,11 +674,13 @@ def build_clips(sources: list[SourceAnalysis], geometry: Geometry | str, *,
                 target_count: int, target_seconds: float, variant_count: int = 1,
                 seed: int | None = None, pace: str = "normal", keep_audio: bool = True,
                 hook_first: bool = True,
-                exclude_ranges: list[list[tuple[float, float]]] | None = None) -> list[EdlClip]:
+                exclude_ranges: list[list[tuple[float, float]]] | None = None,
+                overlap_transitions: bool = True) -> list[EdlClip]:
     if geometry in (Geometry.MIX, "mix"):
         return build_mix_variants(
             sources, target_seconds=target_seconds, variant_count=variant_count, seed=seed,
-            pace=pace, keep_audio=keep_audio, hook_first=hook_first, exclude_ranges=exclude_ranges)
+            pace=pace, keep_audio=keep_audio, hook_first=hook_first, exclude_ranges=exclude_ranges,
+            overlap_transitions=overlap_transitions)
     return build_highlights(sources, target_count=target_count, target_seconds=target_seconds,
                             seed=seed, exclude_ranges=exclude_ranges)
 

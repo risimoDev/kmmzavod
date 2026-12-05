@@ -13,6 +13,7 @@ import { QUEUES, type EditorRenderJobPayload } from '@kmmzavod/queue';
 import type { PrismaClient } from '@kmmzavod/db';
 import type { MinioStorageClient } from '@kmmzavod/storage';
 import { logger } from '../logger';
+import { montageOptions } from '@kmmzavod/ai';
 import {
   editorService, describeEditorError,
   type EditMode, type EditAudioMode, type EditAspect, type EditGeometry, type EdlClip,
@@ -45,6 +46,7 @@ export function createEditorRenderWorker(deps: Deps): Worker {
 
       try {
         const config = (project.config ?? {}) as Record<string, unknown>;
+        const montage = montageOptions(config.montageOptions);
         const sourceUrls = await Promise.all(sources.map((s) => storage.presignedUrl(s.storageKey, 3600)));
 
         const voiceoverKey = typeof config.voiceoverKey === 'string' ? config.voiceoverKey : undefined;
@@ -90,6 +92,9 @@ export function createEditorRenderWorker(deps: Deps): Worker {
           smartCrop: project.smartCrop,
           audioMode: project.audioMode as EditAudioMode,
           subtitleStyle: project.subtitleStyle,
+          dynamicSubtitles: montage.dynamicSubtitles,
+          transition: montage.transition,
+          trimVoiceIntro: montage.expressiveVoice || montage.hook === 'yasumo',
           voiceoverUrl,
           bgmUrl,
           geometry: project.geometry as EditGeometry,

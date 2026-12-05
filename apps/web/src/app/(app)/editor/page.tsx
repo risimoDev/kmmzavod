@@ -17,6 +17,7 @@ import {
   Badge,
 } from "@/components/ui/primitives";
 import { StatusBadge } from "@/components/ui/StatusBadge";
+import { MontageSettings } from "@/components/editor/MontageSettings";
 import { relativeTime, cn } from "@/lib/utils";
 import { PRODUCTS, PACES, productIcon, productLabel } from "@/components/editor/products";
 import {
@@ -31,6 +32,7 @@ import {
   type EditPace,
   type Project,
   type SourceVideo,
+  type MontageOptions,
 } from "@/lib/api";
 
 const GEOMETRIES: { value: EditGeometry; label: string; hint: string; icon: string }[] = [
@@ -155,6 +157,7 @@ function EditorProjectsContent() {
   const [aspect, setAspect] = useState<EditAspect>("9:16");
   const [audioMode, setAudioMode] = useState<EditAudioMode>("keep");
   const [subtitleStyle, setSubtitleStyle] = useState("none");
+  const [montageSettings, setMontageSettings] = useState<MontageOptions>({});
   const [smartCrop, setSmartCrop] = useState(true);
   const [useVision, setUseVision] = useState(false);
   const [targetClipCount, setTargetClipCount] = useState(5);
@@ -261,7 +264,10 @@ function EditorProjectsContent() {
         targetClipCount,
         targetClipSeconds,
         workspaceProjectId: selectedWorkspaceProjectId || undefined,
-        ...(selectedWorkspaceProjectId ? { config: { workspaceProjectId: selectedWorkspaceProjectId } } : {}),
+        config: {
+          montageOptions: montageSettings,
+          ...(selectedWorkspaceProjectId ? { workspaceProjectId: selectedWorkspaceProjectId } : {}),
+        },
       });
 
       // If user selected source videos from the workspace project, import them directly
@@ -550,6 +556,8 @@ function EditorProjectsContent() {
                   </div>
                 </div>
               </div>
+
+              <MontageSettings value={montageSettings} onChange={setMontageSettings} />
 
               {/* Шаг 5 — параметры длительности */}
               <div className="space-y-2">

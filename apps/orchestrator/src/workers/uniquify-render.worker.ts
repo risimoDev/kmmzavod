@@ -71,7 +71,7 @@ export function createUniquifyRenderWorker(deps: Deps): Worker {
 
       const uniquifyJob = await db.uniquifyJob.findUniqueOrThrow({
         where: { id: uniquifyJobId },
-        select: { status: true, voiceoverKey: true, transcript: true },
+        select: { status: true, voiceoverKey: true, transcript: true, config: true },
       });
       const variantRow = await db.uniqueVariant.findUnique({
         where: { id: variantId },
@@ -121,6 +121,7 @@ export function createUniquifyRenderWorker(deps: Deps): Worker {
           stealth_level: (job.data as any).stealthLevel ?? (job.data as any).stealth_level ?? 'maximum',
           allow_mirror: (job.data as any).allowMirror === true,
           frame_layout: (job.data as any).frameLayout ?? 'auto',
+          preserve_montage: (uniquifyJob.config as Record<string, unknown> | null)?.preserveMontage === true,
           scene_breaks: sceneBreaks ?? [],
         }, { timeout: 900_000 });
 

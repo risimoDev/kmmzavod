@@ -1997,6 +1997,14 @@ export type EditProjectStatus =
 export type EditProduct = 'uniquify_one' | 'uniquify_multi' | 'smart_montage';
 export type EditPace = 'calm' | 'normal' | 'fast';
 
+export interface MontageOptions {
+  hook?: 'off' | 'yasumo';
+  transition?: 'auto' | 'cut' | 'animated';
+  dynamicSubtitles?: boolean;
+  expressiveVoice?: boolean;
+  nativeStory?: boolean;
+}
+
 export interface EditProject {
   id: string;
   name: string;
@@ -2341,6 +2349,7 @@ export interface AutopilotInput {
   /** Styles rotated at random, one per montage (empty → subtitleStyle only). */
   subtitleStyles: string[];
   smartCrop: boolean;
+  montageOptions?: MontageOptions;
   bgmKeys: string[];
   productInfo?: string | null;
   /** WB/Ozon article — always added to the post description ("Артикул: …" + #hashtag). */
@@ -2369,11 +2378,12 @@ export interface AutopilotInput {
   maxParallelBatches: number;
 }
 
-export interface Autopilot extends Omit<AutopilotInput, 'voiceSpeed'> {
+export interface Autopilot extends Omit<AutopilotInput, 'voiceSpeed' | 'montageOptions'> {
   id: string;
   tenantId: string;
   status: AutopilotStatus;
   voiceSpeed: number | string;
+  montageOptions?: MontageOptions | null;
   nextWindowAt: string | null;
   lastWindowAt: string | null;
   lastTickAt: string | null;

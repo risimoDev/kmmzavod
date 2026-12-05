@@ -12,6 +12,7 @@ import { QUEUES, type EditorAnalyzeJobPayload } from '@kmmzavod/queue';
 import { Prisma, type PrismaClient } from '@kmmzavod/db';
 import type { MinioStorageClient } from '@kmmzavod/storage';
 import { logger } from '../logger';
+import { montageOptions } from '@kmmzavod/ai';
 import {
   editorService, describeEditorError, EDITOR_ANALYSIS_VERSION,
   type EditMode, type EditGeometry, type EditAudioMode, type EditPace, type SourceAnalysis,
@@ -28,6 +29,7 @@ export function readEditOptions(config: Record<string, unknown>) {
     variantCount: Math.max(1, Math.min(10, Math.trunc(num(config.variantCount, 1)))),
     pace,
     hookFirst: config.hookFirst !== false,
+    transition: montageOptions(config.montageOptions).transition,
     excludeByKey: excl,
   };
 }
@@ -102,6 +104,7 @@ export function createEditorAnalyzeWorker(deps: Deps): Worker {
           variantCount: opts.variantCount,
           pace: opts.pace,
           hookFirst: opts.hookFirst,
+          transition: opts.transition,
           excludeRanges: sources.map((s) => opts.excludeByKey[s.storageKey] ?? []),
           cachedAnalyses,
         });

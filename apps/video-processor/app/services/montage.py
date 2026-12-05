@@ -675,6 +675,7 @@ async def render_preserve_context(
     allow_mirror: bool = False,
     frame_layout: str = "auto",
     measure: bool = True,
+    preserve_montage: bool = False,
 ) -> MontageResult:
     """
     Context-preserving uniquification: the story, cuts, speech and on-screen
@@ -685,6 +686,12 @@ async def render_preserve_context(
     distance) so weak copies can be detected instead of assumed unique.
     """
     rec = uq.make_recipe(seed, stealth_level, allow_mirror=allow_mirror, frame_layout=frame_layout)
+    if preserve_montage:
+        # Keep authored opening, cadence and positions of burnt-in captions.
+        rec.trim_head = rec.trim_tail = 0.0
+        rec.speed = rec.zoom = 1.0
+        rec.rotate_deg = rec.ken_burns = 0.0
+        rec.frame_layout = rec.mirror = False
     src_probe = fx.probe(source_path)
     src_dur = max(1.0, float(src_probe.duration or 30.0))
     # Never trim a short clip into nothing.

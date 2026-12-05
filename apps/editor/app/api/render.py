@@ -110,6 +110,8 @@ async def _to_thread_render(clip, locals_by_idx, work, out_path, req,
         out_w=out_w, out_h=out_h, fps=req.fps, smart_crop=req.smart_crop,
         subtitle_style=(req.subtitle_style.value if hasattr(req.subtitle_style, "value")
                         else str(req.subtitle_style)),
+        dynamic_subtitles=req.dynamic_subtitles,
+        transition=req.transition, trim_voice_intro=req.trim_voice_intro,
         voiceover_path=voiceover_path, bgm_path=bgm_path, seed=seed, voiceover_text=voiceover_text,
         geometry=(req.geometry.value if hasattr(req.geometry, "value") else req.geometry),
     )

@@ -21,11 +21,13 @@ import { assertOwnStorageKey, StorageKeyError } from '../lib/storage-keys';
 import { QUEUES, type UniquifyAnalyzeJobPayload } from '@kmmzavod/queue';
 import {
   writeScript, fishTts, fishSearchVoices, paceFor, voiceGender, voiceById, stripEmotionTags,
+  hasDirectPromotion, montageOptions, montageVoiceSpeed, nativeMontage, preserveMontage,
   FISH_VOICES, DEFAULT_VOICE_ID, LlmUnavailableError, FishError,
   type ScriptStyle, type VoiceInfo,
 } from '@kmmzavod/ai';
 import { getLlm, getFishConfig, getPaceTable, recordPace, aiStatus } from '../lib/ai';
 import { config } from '../config';
+import { montageOptionsSchema } from '../lib/montage';
 
 const SUBTITLE_STYLES = [
   'none',
@@ -61,6 +63,7 @@ function randomSeed(): number {
 }
 
 const clientConfigSchema = z.object({
+  montageOptions: montageOptionsSchema.optional(),
   bgmKey: z.string().optional(),
   workspaceProjectId: z.string().uuid().nullish(),
   seed: z.number().int().optional(),
@@ -991,7 +994,8 @@ export async function editorRoutes(app: FastifyInstance) {
     const cfg = (project.config as Record<string, unknown>) || {};
     const seconds = body.targetSeconds ?? (clip ? clipSeconds(clip) : projectSeconds(project));
     const voiceId = body.voiceId ?? (typeof cfg.voiceId === 'string' ? cfg.voiceId : DEFAULT_VOICE_ID);
-    const speed = body.speed ?? (typeof cfg.voiceSpeed === 'number' ? cfg.voiceSpeed : 1);
+    const montage = montageOptions(cfg.montageOptions);
+    const speed = montageVoiceSpeed(body.speed ?? (typeof cfg.voiceSpeed === 'number' ? cfg.voiceSpeed : 1), montage);
     const wps = paceFor(await getPaceTable(), voiceId, speed);
     const history = Array.isArray(cfg.scriptHistory) ? (cfg.scriptHistory as string[]) : [];
 
@@ -1018,6 +1022,8 @@ export async function editorRoutes(app: FastifyInstance) {
         seconds,
         wps,
         narrator: voiceGender(voiceId),
+        useYasumoHooks: montage.hook === 'yasumo',
+        nativeStory: nativeMontage(montage),
         cta: { type: body.ctaType, word: body.directWord },
         avoidHooks: history,
         sourceTranscript: sourceTranscript || undefined,
@@ -1078,21 +1084,26 @@ export async function editorRoutes(app: FastifyInstance) {
     if (body.clipId && !clip) return reply.code(404).send({ error: 'NotFound', message: 'Клип не найден' });
     const voiceId = body.voiceId || DEFAULT_VOICE_ID;
 
+    const cfg = (project.config as Record<string, unknown>) || {};
+    const montage = montageOptions(cfg.montageOptions);
+    const speed = montageVoiceSpeed(body.speed, montage);
+    if (nativeMontage(montage) && hasDirectPromotion(body.text)) {
+      return reply.code(400).send({ error: 'BadRequest', message: 'Уберите прямой рекламный призыв из текста озвучки.' });
+    }
     let tts;
     try {
-      tts = await fishTts(await getFishConfig(), { text: body.text, voiceId, speed: body.speed, volume: body.volume });
+      tts = await fishTts(await getFishConfig(), { text: body.text, voiceId, speed, volume: body.volume, expressive: montage.expressiveVoice });
     } catch (err) {
       return sendAiError(reply, err);
     }
     const storageKey = `tenants/${tenantId}/editor/${projectId}/voice/${clip ? clip.id : 'project'}-${Date.now()}.mp3`;
     await app.storage.uploadBuffer(storageKey, tts.audio, { contentType: 'audio/mpeg' });
-    await recordPace(voiceId, body.speed, tts.words, tts.durationSec);
+    await recordPace(voiceId, speed, tts.words, tts.durationSec);
 
     const record = {
-      key: storageKey, text: body.text, voiceId, speed: body.speed,
+      key: storageKey, text: body.text, voiceId, speed,
       durationSec: tts.durationSec, model: tts.model, at: new Date().toISOString(),
     };
-    const cfg = (project.config as Record<string, unknown>) || {};
     if (clip) {
       const edl = (clip.edl ?? {}) as Record<string, unknown>;
       await db.editClip.update({ where: { id: clip.id }, data: { edl: { ...edl, voiceover: record } as object } });
@@ -1175,6 +1186,7 @@ export async function editorRoutes(app: FastifyInstance) {
     }
 
     const jobs: { clipId: string; uniquifyJobId: string; title: string }[] = [];
+    const montage = montageOptions((project.config as Record<string, unknown> | null)?.montageOptions);
     for (const clip of clips) {
       const uj = await db.uniquifyJob.create({
         data: {
@@ -1187,6 +1199,7 @@ export async function editorRoutes(app: FastifyInstance) {
           config: {
             // The master keeps its own sound/subtitles; uniquify only perturbs it.
             mode: 'preserve_context',
+            preserveMontage: preserveMontage(montage),
             stealthLevel: body.stealthLevel,
             enableSubtitles: false,
             enableBgm: false,

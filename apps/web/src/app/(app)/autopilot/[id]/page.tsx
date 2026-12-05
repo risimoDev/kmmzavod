@@ -822,6 +822,7 @@ function toInput(ap: AutopilotDetail["autopilot"]): Partial<AutopilotInput> {
     subtitleStyle: ap.subtitleStyle,
     subtitleStyles: ap.subtitleStyles?.length ? ap.subtitleStyles : [ap.subtitleStyle],
     smartCrop: ap.smartCrop,
+    montageOptions: ap.montageOptions ?? {},
     bgmKeys: ap.bgmKeys,
     productInfo: ap.productInfo ?? "",
     productArticle: ap.productArticle ?? "",

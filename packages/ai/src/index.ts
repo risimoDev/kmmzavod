@@ -7,3 +7,4 @@ export * from './mp3';
 export * from './llm';
 export * from './script';
 export * from './fish';
+export * from './montage';

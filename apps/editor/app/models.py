@@ -14,6 +14,7 @@ The API is two-phase:
 from __future__ import annotations
 
 from enum import Enum
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -208,6 +209,7 @@ class AnalyzeRequest(BaseModel):
     pace: Pace = Pace.NORMAL
     # Mix + replace: open with the strongest shot (retention hook).
     hook_first: bool = True
+    transition: Literal["auto", "cut", "animated"] = "auto"
     # Per source (aligned to source_urls): [start, end] ranges already used by
     # earlier montages — deprioritised (not banned) so new montages look new.
     exclude_ranges: list[list[tuple[float, float]]] = Field(default_factory=list)
@@ -235,6 +237,9 @@ class RenderRequest(BaseModel):
     smart_crop: bool = True
     audio_mode: AudioMode = AudioMode.KEEP
     subtitle_style: SubtitleStyle | str = SubtitleStyle.TIKTOK
+    dynamic_subtitles: bool = False
+    transition: Literal["auto", "cut", "animated"] = "auto"
+    trim_voice_intro: bool = False
     # Optional shared voiceover + BGM keys for audio_mode=replace.
     voiceover_url: str | None = None
     bgm_url: str | None = None

@@ -110,6 +110,7 @@ class RenderRequest(BaseModel):
     allow_mirror: bool = False
     # "Blurred frame" layout: off | on | auto (sometimes, maximum level only).
     frame_layout: str = "auto"
+    preserve_montage: bool = False
     # Scene-break timestamps per source clip (aligned to source_storage_keys),
     # so the montage cuts on real scene boundaries.
     scene_breaks: list[list[float]] = Field(default_factory=list)
@@ -230,6 +231,7 @@ def create_router() -> APIRouter:
                         stealth_level=req.stealth_level,
                         allow_mirror=req.allow_mirror,
                         frame_layout=req.frame_layout,
+                        preserve_montage=req.preserve_montage,
                     )
             else:
                 # Download the shared voiceover for remix montage

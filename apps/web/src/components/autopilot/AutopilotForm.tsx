@@ -14,6 +14,7 @@ import {
   type AutopilotInput, type AutopilotMeta, type AutopilotPreview, type BgmTrack,
 } from "@/lib/api";
 import { VoicePicker } from "./VoicePicker";
+import { MontageSettings } from "@/components/editor/MontageSettings";
 
 // ── Options ───────────────────────────────────────────────────────────────────
 
@@ -382,6 +383,8 @@ export function AutopilotForm({
               <span className="text-text-tertiary">Отметьте несколько — каждый ролик получит случайный из них.</span>
             </div>
           </Field>
+
+          <MontageSettings value={v.montageOptions ?? {}} onChange={(options) => set("montageOptions", options)} />
 
           <Field label="Фоновая музыка" hint={v.bgmKeys.length ? `ротация: ${v.bgmKeys.length}` : "без музыки"}>
             {bgm.length === 0 ? (

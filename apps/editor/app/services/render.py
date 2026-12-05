@@ -5,7 +5,7 @@ media-core in Phase 3b. Pipeline per clip:
 
   1. Cut each EDL segment and reframe to the target aspect (cover-crop, with a
      real face-centred horizontal bias when smart_crop is on).
-  2. Concatenate the segments (hard cuts — robust; xfade is a later nicety).
+  2. Join segments with hard cuts, short animated fades or legacy crossfades.
   3. Audio:
        • keep    → original segment audio is carried through (+ optional ducked BGM)
        • replace → video-only segments + a shared TTS voiceover (+ ducked BGM)
@@ -144,10 +144,17 @@ def _reframe_vf(out_w: int, out_h: int, track: list[tuple[float, float]]) -> str
 
 def _prepare_segment(src_path: str, start: float, end: float, out_path: str,
                      out_w: int, out_h: int, fps: int, keep_audio: bool,
-                     smart_crop: bool, threads: int) -> None:
+                     smart_crop: bool, threads: int, *,
+                     fade_in: bool = False, fade_out: bool = False) -> None:
     track = _face_track(src_path, start, end) if smart_crop else [(0.0, 0.5)]
     vf = _reframe_vf(out_w, out_h, track) + f",fps={fps}"
     dur = max(0.1, end - start)
+    # Fade the edge frames at the existing cut, keeping all audio and timestamps.
+    fade = min(0.12, dur / 3)
+    if fade_in:
+        vf += f",fade=t=in:st=0:d={fade:.3f}"
+    if fade_out:
+        vf += f",fade=t=out:st={dur - fade:.3f}:d={fade:.3f}"
 
     has_audio = _probe_source(src_path).has_audio and keep_audio
 
@@ -310,6 +317,14 @@ def _fit_to_voice(video_path: str, voice_path: str, out_path: str, threads: int)
     return out_path
 
 
+def _trim_voice_intro(voice_path: str, work_dir: str) -> str:
+    trimmed = os.path.join(work_dir, "voice_intro_trimmed.wav")
+    _run([fx._bin("ffmpeg"), "-y", "-i", voice_path, "-vn",
+          "-af", "silenceremove=start_periods=1:start_duration=0.03:start_threshold=-48dB:start_silence=0.06",
+          "-c:a", "pcm_s16le", trimmed], "trim_voice_intro")
+    return trimmed if fx.probe(trimmed).duration > 0.1 else voice_path
+
+
 def _lines_from_clip(clip) -> list[SubLine]:
     """Build subtitle lines from the clip's (possibly user-edited) EDL subtitles.
     Lines without word timings (typed by the user) get evenly-spread word timings
@@ -387,7 +402,9 @@ def render_clip(clip, locals_by_idx: list[str], work_dir: str, output_path: str,
                 voiceover_path: str | None = None, bgm_path: str | None = None,
                 crf: int | None = None, threads: int | None = None,
                 seed: int = 0, geometry: str | None = None,
-                voiceover_text: str = "") -> RenderResult:
+                voiceover_text: str = "", dynamic_subtitles: bool = False,
+                transition: str = "auto",
+                trim_voice_intro: bool = False) -> RenderResult:
     """Render one EDL clip (dict-like with .segments) to ``output_path``."""
     threads = threads if threads is not None else settings.ffmpeg_threads
     crf = crf if crf is not None else settings.ffmpeg_crf
@@ -396,18 +413,20 @@ def render_clip(clip, locals_by_idx: list[str], work_dir: str, output_path: str,
 
     # 1. Prepare segments.
     seg_paths: list[str] = []
+    animated = transition == "animated"
     for i, seg in enumerate(clip.segments):
         src = locals_by_idx[seg.src_idx]
         out = os.path.join(work_dir, f"seg_{i:03d}.mp4")
         _prepare_segment(src, seg.start, seg.end, out, out_w, out_h, fps,
-                         keep_audio, smart_crop, 1)
+                         keep_audio, smart_crop, 1, fade_in=animated and i > 0,
+                         fade_out=animated and i < len(clip.segments) - 1)
         seg_paths.append(out)
 
     # 2. Concat. The EDL says whether to use transitions (voiceover mixes) or
     # clean hard cuts (speech: keeps words intact and subtitles in sync).
     # Legacy EDLs without the flag: infer from geometry (never from the title).
     assembled = os.path.join(work_dir, "assembled.mp4")
-    transitions = getattr(clip, "transitions", None)
+    transitions = getattr(clip, "transitions", None) if transition == "auto" else False
     if transitions is None:
         transitions = geometry == "mix" and audio_mode == AudioMode.REPLACE and len(clip.segments) > 1
     _concat(seg_paths, assembled, with_audio=keep_audio, threads=threads, seed=seed,
@@ -417,6 +436,8 @@ def render_clip(clip, locals_by_idx: list[str], work_dir: str, output_path: str,
     #    the CTA is never cut and the video doesn't run on in silence.
     pre_final = assembled
     if audio_mode == AudioMode.REPLACE and voiceover_path:
+        if trim_voice_intro:
+            voiceover_path = _trim_voice_intro(voiceover_path, work_dir)
         fitted = _fit_to_voice(assembled, voiceover_path, os.path.join(work_dir, "fitted.mp4"), threads)
         pre_final = os.path.join(work_dir, "with_voice.mp4")
         _build_voiceover_bed(fitted, voiceover_path, bgm_path, pre_final, threads)
@@ -441,7 +462,8 @@ def render_clip(clip, locals_by_idx: list[str], work_dir: str, output_path: str,
     #    independent of mode. When audio is replaced with voiceover, transcribing
     #    pre_final guarantees 100% word-level synchronization with the speaker.
     ass_path: str | None = None
-    if subtitle_style and subtitle_style != "none":
+    lines: list[SubLine] = []
+    if dynamic_subtitles or (subtitle_style and subtitle_style != "none"):
         if audio_mode == AudioMode.REPLACE and voiceover_path:
             heard = _transcribe_for_subs(pre_final)
             if heard and voiceover_text.strip():
@@ -455,13 +477,12 @@ def render_clip(clip, locals_by_idx: list[str], work_dir: str, output_path: str,
         else:
             lines = _lines_from_clip(clip) or _transcribe_for_subs(pre_final)
 
-        if lines:
-            ass_path = os.path.join(work_dir, "subs.ass")
-            generate_ass(lines, ass_path, out_w, out_h, subtitle_style)
-            logger.info("Subtitles: burned %d lines (style=%s)", len(lines), subtitle_style)
-        else:
+        if not lines:
             logger.warning("Subtitles requested (style=%s) but transcription produced no lines "
                            "(no speech / Whisper unavailable)", subtitle_style)
+    if lines:
+        ass_path = os.path.join(work_dir, "subs.ass")
+        generate_ass(lines, ass_path, out_w, out_h, subtitle_style, dynamic=dynamic_subtitles)
     _final_encode(pre_final, output_path, out_w, out_h, fps, ass_path, crf, threads)
 
     # 5. Thumbnail + phash.

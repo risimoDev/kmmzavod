@@ -160,6 +160,7 @@ def create_router() -> APIRouter:
                 keep_audio=keep_audio,
                 hook_first=req.hook_first,
                 exclude_ranges=exclude,
+                overlap_transitions=req.transition == "auto",
             )
             if not is_mix:
                 clips = _dedupe_visual(clips, locals_by_idx)

@@ -10,6 +10,7 @@ import type { FetchLike } from './llm';
 import { mp3DurationSec } from './mp3';
 import { stripEmotionTags, countWords, sanitizeForVoiceover } from './text';
 import type { VoiceGender, VoiceInfo } from './voices';
+import { expressiveText } from './montage';
 
 export const DEFAULT_FISH_MODELS = ['s2.1-pro-free', 's2.1-pro'];
 
@@ -38,12 +39,13 @@ export interface TtsResult {
 }
 
 export async function fishTts(cfg: FishConfig, opts: {
-  text: string; voiceId?: string | null; speed?: number; volume?: number;
+  text: string; voiceId?: string | null; speed?: number; volume?: number; expressive?: boolean;
 }): Promise<TtsResult> {
   if (!cfg.apiKey || cfg.apiKey.startsWith('mock_')) {
     throw new FishError('Не задан ключ Fish Audio (Админ → Настройки → FISH_AUDIO_API_KEY)', 'no_key');
   }
-  const text = sanitizeForVoiceover(opts.text);
+  const clean = sanitizeForVoiceover(opts.text);
+  const text = opts.expressive ? expressiveText(clean) : clean;
   if (!stripEmotionTags(text)) throw new FishError('Пустой текст для озвучки', 'empty');
 
   const base = (cfg.baseUrl || 'https://api.fish.audio/v1').replace(/\/+$/, '');
@@ -67,7 +69,9 @@ export async function fishTts(cfg: FishConfig, opts: {
       const res = await doFetch(`${base}/tts`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${cfg.apiKey}`, 'Content-Type': 'application/json', model },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(opts.expressive && /^s1(?:[.-]|$)/i.test(model)
+          ? { ...payload, text: text.replace(/\[(surprised|confident)\]/g, '($1)') }
+          : payload),
         signal: ctrl.signal,
       });
       if (res.ok) {

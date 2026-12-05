@@ -18,6 +18,7 @@ import {
 } from './text';
 import { DEFAULT_WPS, wordsFor } from './pace';
 import type { VoiceGender } from './voices';
+import { YASUMO_HOOK_EXAMPLES } from './yasumo-hooks';
 
 export type ScriptStyle =
   | 'blogger' | 'story' | 'review' | 'hype' | 'educational' | 'sales' | 'humor' | 'minimal';
@@ -59,6 +60,8 @@ export interface ScriptBrief {
   measuredSeconds?: number;
   /** Allow the generic template when every LLM provider fails (manual use only). */
   allowTemplate?: boolean;
+  useYasumoHooks?: boolean;
+  nativeStory?: boolean;
 }
 
 export interface ScriptCaption { caption: string; hashtags: string[] }
@@ -130,7 +133,9 @@ function pickArchetypes(n: number): string[] {
 function systemPrompt(b: ScriptBrief, words: number, min: number, max: number, hookWords: number): string {
   return [
     'Ты пишешь разговорную озвучку для короткого ролика о товаре. Типичный видеоряд — человек держит товар или красиво двигается с ним. Весь смысл должен быть понятен на слух. Не ссылайся на кадры, жесты и видимый результат. Не обещай показать тест, распаковку или сравнение в кадре.',
-    `ПОДАЧА: ${PERSONA[b.style] ?? PERSONA.blogger}`,
+    b.nativeStory
+      ? 'ПОДАЧА: разговорный совет или наблюдение. Никакой прямой рекламы, промокодов, ссылок, артикулов или предложений написать в директ в озвучке.'
+      : `ПОДАЧА: ${PERSONA[b.style] ?? PERSONA.blogger}`,
     genderRule(b.narrator),
     b.audience
       ? `АУДИТОРИЯ: ${b.audience}. Обращайся к ней естественно.`
@@ -138,7 +143,14 @@ function systemPrompt(b: ScriptBrief, words: number, min: number, max: number, h
     `ДЛИНА: ролик ${b.seconds} с. Текст для произнесения — ${min}–${max} слов (цель ${words}); теги эмоций в словах не считаются.`,
     `ХУК: первая произнесённая фраза, до ${hookWords} слов. С первых слов назови категорию товара, знакомую ситуацию или понятную пользу. Начинай сразу, без приветствия и разгона. Исключи «досмотри до конца», «вы не поверите», «нашла кое-что» и пустые обещания. Поле hook — дословная первая фраза из script без тегов.`,
     'ОСНОВНАЯ ЧАСТЬ: уже следующая фраза раскрывает хук. Выбери одну главную мысль и свяжи свойство товара с пользой в конкретной ситуации. Добавь ещё одну деталь только если она помогает выбору. Каждая фраза продвигает мысль. Пиши короткими предложениями, которые легко сказать вслух.',
-    ctaRule(b.cta),
+    ctaRule(b.nativeStory ? { type: 'none' } : b.cta),
+    b.useYasumoHooks ? [
+      `YASUMO: придумай провокационную реплику, которую диктор успеет произнести в первые 3 секунды. Начни с неё сразу. Один вопрос или одно утверждение, не более ${hookWords} слов.`,
+      'Используй примеры ниже как банк приёмов. Выбери подходящий угол и сформулируй свою реплику о теме брифа. Зацепи спорным вопросом, знакомой проблемой или неожиданным контрастом. Сразу раскрой мысль в следующей фразе.',
+      'Примеры иллюстрируют форму подачи. Не бери из них рекламные призывы, ложный личный опыт, непроверенные утверждения или указания смотреть на кадр. Соблюдай правила сценария выше.',
+      'Банк примеров YASUMO:',
+      YASUMO_HOOK_EXAMPLES,
+    ].join('\n') : '',
     'ФАКТЫ: используй сведения из брифа. При нехватке сведений опиши обычную ситуацию применения или критерий выбора. Не выдумывай свойства, гарантии, цены, скидки, сравнения и личный опыт покупки или теста. Избегай «купите прямо сейчас», «спешите», «уникальное предложение».',
     'Назови товар простым словом по его типу. При чтении вслух текст должен звучать как конкретный совет знакомого человека.',
     'ТЕГИ ЭМОЦИЙ: до 3 тегов перед фразами, когда они помогают интонации. Допустимы [excited] [confident] [whispering] [surprised] [gasp] [curious] [calm] [laughing] [urgent] [sigh]. Для начала предпочтительны естественные [curious] или [confident], если подходят по смыслу.',
@@ -159,16 +171,18 @@ function userPrompt(b: ScriptBrief, words: number, captions: number): string {
   const lines = productContext(b);
   if (b.mode === 'fit' && b.currentScript) {
     const cur = countWords(b.currentScript);
+    const keep = b.useYasumoHooks ? 'Сохрани смысл, а хук оставь, если он соответствует правилам YASUMO.'
+      : b.nativeStory ? 'Сохрани смысл и хук.' : 'Сохрани смысл, хук и призыв.';
     lines.push(
-      `Адаптируй этот текст под длину ~${words} слов (сейчас ${cur}${b.measuredSeconds ? `, звучит ${b.measuredSeconds.toFixed(1)} с при цели ${b.seconds} с` : ''}). Сохрани смысл, хук и призыв, теги можно поправить:`,
+      `Адаптируй этот текст под длину ~${words} слов (сейчас ${cur}${b.measuredSeconds ? `, звучит ${b.measuredSeconds.toFixed(1)} с при цели ${b.seconds} с` : ''}). ${keep} Теги можно поправить:`,
       b.currentScript,
     );
   } else if (b.mode === 'rewrite' && b.currentScript) {
-    lines.push('Перепиши заново ДРУГИМИ словами, с другим хуком, сохранив факты и призыв:', b.currentScript);
-  } else {
+    lines.push(`Перепиши другими словами и с новым хуком. Сохрани ${b.nativeStory ? 'факты' : 'факты и призыв'}:`, b.currentScript);
+  } else if (!b.useYasumoHooks) {
     lines.push(`Для хука используй один из приёмов: ${pickArchetypes(2).join(' ИЛИ ')}.`);
   }
-  if (b.avoidHooks?.length) {
+  if (b.mode !== 'fit' && b.avoidHooks?.length) {
     lines.push(`НЕ повторяй и не перефразируй близко эти уже использованные хуки:\n- ${b.avoidHooks.slice(0, 12).join('\n- ')}`);
   }
   lines.push(`Подписей к посту (captions): ровно ${captions}, все разные по формулировке и хэштегам (3–6 хэштегов). Если в фактах о товаре указан артикул (WB/Ozon) или код — обязательно укажи его в каждой подписи к посту (например «Артикул: …»).`);
@@ -181,18 +195,20 @@ interface RawScript { hook?: string; title?: string; script?: string; captions?:
 
 export async function writeScript(llm: LlmChain, brief: ScriptBrief): Promise<ScriptResult> {
   const seconds = Math.max(5, Math.min(180, brief.seconds));
-  const b: ScriptBrief = { ...brief, seconds, style: brief.style ?? 'blogger' };
+  const b: ScriptBrief = { ...brief, seconds, style: brief.style ?? 'blogger',
+    nativeStory: brief.useYasumoHooks || brief.nativeStory };
   const wps = b.wps && b.wps > 0 ? b.wps : DEFAULT_WPS;
   const target = wordsFor(seconds, wps);
   const min = Math.round(target * 0.9);
   const max = Math.round(target * 1.08);
   const captionsCount = Math.max(1, Math.min(30, b.captionsCount ?? 1));
-  const hookWords = Math.min(8, Math.max(3, Math.floor(wps * Math.min(2.7, seconds * 0.4))));
+  const hookWords = b.useYasumoHooks ? Math.min(8, Math.max(2, Math.floor(wps * 2.55)))
+    : Math.min(8, Math.max(3, Math.floor(wps * Math.min(2.7, seconds * 0.4))));
   const instructions = systemPrompt(b, target, min, max, hookWords);
   const notes: string[] = [];
 
   if (!llm.configured) {
-    if (b.allowTemplate) return templateScript(b, { target, wps, notes: ['AI-провайдер не настроен — использован шаблон'] });
+    if (b.allowTemplate && !b.useYasumoHooks) return templateScript(b, { target, wps, notes: ['AI-провайдер не настроен — использован шаблон'] });
     throw new LlmUnavailableError([]);
   }
 
@@ -202,7 +218,7 @@ export async function writeScript(llm: LlmChain, brief: ScriptBrief): Promise<Sc
       temperature: b.mode === 'fit' ? 0.5 : 0.9, maxTokens: 1800,
     });
   } catch (e) {
-    if (b.allowTemplate) return templateScript(b, { target, wps, notes: [`AI недоступен (${(e as Error).message.slice(0, 120)}) — использован шаблон`] });
+    if (b.allowTemplate && !b.useYasumoHooks) return templateScript(b, { target, wps, notes: [`AI недоступен (${(e as Error).message.slice(0, 120)}) — использован шаблон`] });
     throw e;
   }
   let raw = res.data;
@@ -213,26 +229,42 @@ export async function writeScript(llm: LlmChain, brief: ScriptBrief): Promise<Sc
   const hook0 = firstSentence(script);
   const repeats = (hook: string) => b.avoidHooks?.some((h) => similarity(h, hook) > 0.55) ?? false;
   const hookIssue = (hook: string): string | undefined => {
-    if (repeats(hook)) return 'слишком похож на прошлые';
-    if (countWords(hook) > hookWords) return `длиннее ${hookWords} слов`;
+    if (b.mode !== 'fit' && repeats(hook)) return 'слишком похож на прошлые';
+    const words = countWords(hook);
+    if (b.useYasumoHooks && words < 2) return 'не содержит полноценной реплики';
+    if (words > hookWords) return `длиннее ${hookWords} слов`;
     if (/^(?:привет|всем привет|досмотри(?:те)? до конца|вы не поверите|наш[её]л кое-что|нашла кое-что)(?=$|[^\p{L}])/iu.test(hook)) {
       return 'начинается с шаблонной фразы';
     }
   };
-  const issue = b.mode === 'fit' ? undefined : hookIssue(hook0);
-  if (issue) {
+  const issue = b.mode === 'fit' && !b.useYasumoHooks ? undefined : hookIssue(hook0);
+  const directPromotion = b.nativeStory && hasDirectPromotion(script);
+  if (issue || directPromotion) {
     try {
+      const revision = [
+        directPromotion ? 'Перепиши озвучку без прямого рекламного призыва, промокодов, артикула, ссылок и директа.' : '',
+        issue ? `Первая фраза «${hook0}» ${issue}. Начни с другой реплики до ${hookWords} слов, которая передаёт конкретику на слух.` : '',
+      ].filter(Boolean).join('\n');
       const again = await llm.chatJson<RawScript>(instructions,
-        `${userPrompt(b, target, captionsCount)}\nПервая фраза «${hook0}» ${issue}. Начни сценарий с другой короткой реплики, которая передаёт конкретику на слух.`,
+        `${userPrompt(b, target, captionsCount)}\n${revision}`,
         { temperature: 1.0, maxTokens: 1800 });
       const s2 = sanitizeForVoiceover(String(again.data.script ?? ''));
-      if (s2 && !hookIssue(firstSentence(s2))) {
+      const correctedHook = b.useYasumoHooks || issue ? !hookIssue(firstSentence(s2)) : true;
+      if (s2 && correctedHook && (!b.nativeStory || !hasDirectPromotion(s2))) {
         raw = again.data;
         script = s2;
         res = again;
-        notes.push(`Хук перегенерирован: ${issue}`);
+        notes.push(directPromotion ? 'Сценарий переписан без прямой рекламы' : `Хук перегенерирован: ${issue}`);
       }
     } catch { /* keep the first answer */ }
+  }
+
+  if (b.nativeStory && hasDirectPromotion(script)) {
+    throw new Error('В озвучке найден прямой рекламный призыв. Сгенерируйте сценарий ещё раз.');
+  }
+  const hookError = b.useYasumoHooks ? hookIssue(firstSentence(script)) : undefined;
+  if (hookError) {
+    throw new Error(`Хук YASUMO ${hookError}. Сгенерируйте сценарий ещё раз.`);
   }
 
   // Length guard: one corrective round-trip, then a structural trim.
@@ -243,8 +275,9 @@ export async function writeScript(llm: LlmChain, brief: ScriptBrief): Promise<Sc
         `В тексте ${words} слов, нужно ${min}–${max} (цель ${target}). ${words > max ? 'Сократи' : 'Дополни при наличии фактов'} только середину. Первую фразу и призыв сохрани.\n${productContext(b).join('\n')}\nТекущий текст:\n${script}`,
         { temperature: 0.4, maxTokens: 1800 });
       const s2 = sanitizeForVoiceover(String(fix.data.script ?? ''));
-      if (s2 && normalizeForCompare(firstSentence(s2)) === normalizeForCompare(firstSentence(script))
-        && Math.abs(countWords(s2) - target) < Math.abs(words - target)) {
+      const sameOpening = normalizeForCompare(firstSentence(s2)) === normalizeForCompare(firstSentence(script));
+      if (s2 && sameOpening && (!b.nativeStory || !hasDirectPromotion(s2))
+          && Math.abs(countWords(s2) - target) < Math.abs(words - target)) {
         script = s2;
         notes.push(`Длина скорректирована: ${words} → ${countWords(s2)} слов`);
         words = countWords(s2);
@@ -328,11 +361,11 @@ async function ensureCaptions(llm: LlmChain, b: ScriptBrief, have: ScriptCaption
 
 // ── Generic template (explicit opt-in only) ───────────────────────────────────
 
-/**
- * Product-agnostic emergency script built only from the brief's own facts.
- * Never invents product specifics (the old fallback talked about hair curls for
- * any product); first person avoided when the narrator gender is unknown.
- */
+export function hasDirectPromotion(text: string): boolean {
+  return /(?:^|[^\p{L}])(?:куп(?:и|ите)|закаж(?:и|ите)|покупайте|промокод\p{L}*|артикул\p{L}*|ссылк[ауие]\s+(?:в|на)|(?:пиши|пишите|напиши|напишите)\s+[^.!?]{0,40}(?:в директ|кодовое слово))(?=$|[^\p{L}])/iu.test(stripEmotionTags(text));
+}
+
+/** Product-agnostic emergency script built only from the brief's own facts. */
 export function templateScript(b: ScriptBrief, ctx: { target: number; wps: number; notes: string[] }): ScriptResult {
   const name = b.product.trim() || 'эта вещь';
   const facts = (b.productInfo ?? '')
@@ -343,12 +376,16 @@ export function templateScript(b: ScriptBrief, ctx: { target: number; wps: numbe
   const word = (b.cta?.word || 'ХОЧУ').toUpperCase();
   const tried = b.narrator === 'female' ? 'проверила' : b.narrator === 'male' ? 'проверил' : null;
 
-  const hook = tried ? `[surprised] Я ${tried} ${name} — и вот что скажу.` : `[surprised] Смотрите: ${name} — и вот почему это стоит внимания.`;
-  const body = facts.length
-    ? facts.map((f, i) => `${i === 0 ? '[confident] ' : ''}${f.charAt(0).toUpperCase()}${f.slice(1)}.`).join(' ')
-    : `[confident] Это одна из тех вещей, которые реально упрощают каждый день.`;
+  const hook = b.nativeStory ? `Что важно учесть, когда выбираете ${name}?`
+    : tried ? `[surprised] Я ${tried} ${name} — и вот что скажу.` : `[surprised] Смотрите: ${name} — и вот почему это стоит внимания.`;
+  const spokenFacts = b.nativeStory ? facts.filter((fact) => !hasDirectPromotion(fact)) : facts;
+  const body = spokenFacts.length
+    ? spokenFacts.map((f, i) => `${i === 0 ? '[confident] ' : ''}${f.charAt(0).toUpperCase()}${f.slice(1)}.`).join(' ')
+    : b.nativeStory ? 'Для начала решите, какой результат нужен именно вам.'
+      : '[confident] Это одна из тех вещей, которые реально упрощают каждый день.';
   const cta =
-    b.cta?.type === 'direct' ? `[whispering] Напишите ${word} в директ — пришлю ссылку.`
+    b.nativeStory ? 'А на что вы смотрите в первую очередь?'
+      : b.cta?.type === 'direct' ? `[whispering] Напишите ${word} в директ — пришлю ссылку.`
       : b.cta?.type === 'none' ? `[calm] Как вам такая находка? Напишите в комментариях.`
         : `[whispering] Артикул оставил${b.narrator === 'female' ? 'а' : b.narrator === 'male' ? '' : 'и'} в описании профиля.`;
   const script = sanitizeForVoiceover(`${hook} ${body} ${cta}`);

@@ -1,5 +1,7 @@
-import { strictEqual } from 'node:assert';
+import { rejects, strictEqual } from 'node:assert';
 import { LlmChain, writeScript, countWords, trimMiddle, sanitizeForVoiceover, observePace, paceFor, templateScript, LlmUnavailableError } from '../src/index';
+import { fishTts, hasDirectPromotion, montageVoiceSpeed, preserveMontage } from '../src/index';
+import { YASUMO_HOOK_EXAMPLES } from '../src/yasumo-hooks';
 
 const calls: { url: string; body: any }[] = [];
 function fakeFetch(handler: (body: any, url: string) => { status: number; json?: any }) {
@@ -78,4 +80,43 @@ const ok = (c: boolean, m: string) => console.log(c ? 'PASS' : 'FAIL', m);
   tbl = observePace(tbl, 'v1', 1, 60, 20);
   ok(Math.abs(paceFor(tbl, 'v1', 1) - (2 * 0.7 + 3 * 0.3)) < 0.01, `pace EMA ${paceFor(tbl, 'v1', 1)}`);
   ok(Math.abs(paceFor(tbl, 'v1', 1.2) - paceFor(tbl, 'v1', 1) * 1.2) < 0.01, 'pace scales with speed');
+
+  strictEqual(preserveMontage({}), false);
+  strictEqual(preserveMontage({ hook: 'yasumo' }), true);
+  await rejects(writeScript(llm3, {
+    product: 'Плойка', style: 'sales', seconds: 30, useYasumoHooks: true,
+    cta: { type: 'direct' },
+  }), /прямой рекламный призыв/);
+  calls.length = 0;
+  let yasumoAttempts = 0;
+  const yasumo = new LlmChain([
+    { name: 'gptunnel', baseUrl: 'https://gt', apiKey: 'g', models: ['test'] },
+  ], fakeFetch(() => {
+    const hook = yasumoAttempts++ === 0 ? 'Почему мы всё ещё ежедневно тратим столько времени на обычную укладку?'
+      : 'Объём исчезает через час?';
+    return reply({ script: `[confident] ${hook} ${words(67)}. Как у вас?`, captions: [{ caption: 'Вопрос дня' }] });
+  }));
+  const opener = await writeScript(yasumo, {
+    product: 'Плойка', style: 'sales', seconds: 30, wps: 2.5, useYasumoHooks: true,
+  });
+  strictEqual(opener.hook, 'Объём исчезает через час?');
+  strictEqual(yasumoAttempts, 2);
+  strictEqual((YASUMO_HOOK_EXAMPLES.match(/^\d+\. /gm) ?? []).length, 61);
+  strictEqual(calls.every(({ body }) => body.messages[0].role === 'system'
+    && body.messages[0].content.includes(YASUMO_HOOK_EXAMPLES)), true);
+  strictEqual(calls[1].body.messages[1].content.includes('до 6 слов'), true);
+  strictEqual(hasDirectPromotion(opener.script), false);
+
+  const request: Record<string, any> = {};
+  const tts = await fishTts({
+    apiKey: 'test-key', models: ['s2.1-pro'],
+    fetch: async (_url, init) => {
+      Object.assign(request, JSON.parse(String(init?.body)));
+      return new Response(new Uint8Array(1200));
+    },
+  }, { text: 'Первая фраза. Вторая фраза.', speed: montageVoiceSpeed(1, { expressiveVoice: true }), expressive: true });
+  strictEqual(request.text, '[surprised] Первая фраза. [confident] Вторая фраза.');
+  strictEqual(request.prosody.speed, 1.15);
+  strictEqual(tts.words, 4);
+  console.log('PASS 61 YASUMO prompt examples, short spoken hook, native script and Fish Audio delivery');
 })();
